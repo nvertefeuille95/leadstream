@@ -54,7 +54,8 @@ steps:
       - --timeout=30
       # GOOGLE_CLOUD_PROJECT is not set by Cloud Run itself. Without it the
       # service falls back to the in-memory store and never touches Firestore.
-      - --set-env-vars=NODE_ENV=production,GOOGLE_CLOUD_PROJECT=${PROJECT_ID}
+      # LEADSTREAM_BQ_DATASET turns on the journey rows (README, "BigQuery").
+      - --set-env-vars=NODE_ENV=production,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},LEADSTREAM_BQ_DATASET=leadstream
 
 images:
   - us-central1-docker.pkg.dev/${PROJECT_ID}/leadstream/${_SERVICE}:${COMMIT_SHA}

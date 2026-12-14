@@ -26,11 +26,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const { Firestore } = require('@google-cloud/firestore');
+const { BigQuery } = require('@google-cloud/bigquery');
 const { classify, isDirect } = require('./lib/classifier');
 const { recover } = require('./lib/recovery');
 const { journeyCredits } = require('./lib/attribution');
 const { memoryStore, firestoreStore } = require('./lib/store');
 const { isBot } = require('./lib/bots');
+const { TABLE, bigqueryWarehouse } = require('./lib/warehouse');
 
 const app = express();
 
@@ -44,6 +46,15 @@ const firestore = process.env.GOOGLE_CLOUD_PROJECT
   : null;
 
 const store = firestore ? firestoreStore(firestore) : memoryStore();
+
+// Journey rows for reports. Off unless LEADSTREAM_BQ_DATASET names a dataset.
+const warehouse = firestore && process.env.LEADSTREAM_BQ_DATASET
+  ? bigqueryWarehouse(
+      new BigQuery({ projectId: process.env.GOOGLE_CLOUD_PROJECT })
+        .dataset(process.env.LEADSTREAM_BQ_DATASET)
+        .table(TABLE)
+    )
+  : null;
 
 // --- Middleware ---------------------------------------------------------
 
@@ -460,6 +471,7 @@ app.post('/v1/identify', route(async (req, res) => {
     created_at: new Date().toISOString(),
   };
   await store.saveLead(siteKey, lead);
+  if (warehouse) await warehouse.writeLead(siteKey, lead);
 
   res.json({ lead_id: lead.lead_id, visitor_id: visitorId, journey });
 }));

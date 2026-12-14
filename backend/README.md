@@ -61,6 +61,20 @@ The site key is public (it ships in the script tag). The secret is not.
 
 Touches are stored in `sites/{site_key}/touches`, identified form fills in `sites/{site_key}/leads` (the email is stored only as a SHA-256 hash).
 
+### BigQuery
+
+For reports, `/v1/identify` also writes each form fill's journey to BigQuery: one row per touch in `<dataset>.journey_touches`, carrying the lead, the raw and recovered source, and the touch's credit under each model (`credit_first`, `credit_last`, `credit_linear`, `credit_position`, `credit_time`). Summing a credit column by source gives leads by source under that model.
+
+It is on when the `LEADSTREAM_BQ_DATASET` env var names a dataset in the service's own project (`cloudbuild.yaml` sets it to `leadstream`). Firestore stays the record: if the insert fails, the error is logged as `bigquery_insert_failed` and the form fill still gets its journey.
+
+One-time setup per project (the schema is `bigquery/journey_touches.json`):
+
+```bash
+bq --project_id=<project> mk --dataset --location=US leadstream
+bq --project_id=<project> mk --table --time_partitioning_field=lead_created_at leadstream.journey_touches bigquery/journey_touches.json
+bq --project_id=<project> query --use_legacy_sql=false 'GRANT `roles/bigquery.dataEditor` ON SCHEMA leadstream TO "serviceAccount:leadstream-cloudrun@<project>.iam.gserviceaccount.com"'
+```
+
 ## Local dev
 
 ```bash
@@ -71,7 +85,7 @@ npm run dev
 
 Service runs on `http://localhost:8080` with `console.log` instead of Firestore writes (no credentials required for local dev). Touches and leads are kept in memory, and site config comes from the `LEADSTREAM_SITES` env var (JSON keyed by site key, same fields as the Firestore doc).
 
-`npm test` runs the shared cases and the route tests.
+`npm test` runs the shared cases, the route tests and the BigQuery row tests.
 
 ## Deploy to leadstream-dev
 
