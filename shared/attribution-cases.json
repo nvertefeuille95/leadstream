@@ -1,0 +1,337 @@
+{
+  "_readme": "One set of cases for both runtimes. classify and weights are run by the plugin (plugin/tests/phpunit/SharedCasesTest.php) and the backend (backend/test/shared-cases.test.js). recover and journey_credits are backend-only until the plugin catches up; when it does, add them to SharedCasesTest.php rather than writing new PHP cases.",
+
+  "classify": [
+    {
+      "name": "explicit UTM wins over click ID and referrer",
+      "params": { "utm_source": "newsletter", "utm_medium": "email", "utm_campaign": "fall", "gclid": "g1" },
+      "referrer": "https://www.google.com/",
+      "host": "mysite.com",
+      "expect": { "utm_source": "newsletter", "utm_medium": "email", "utm_campaign": "fall", "click_id": "g1", "click_id_type": "gclid" }
+    },
+    {
+      "name": "utm_source without a medium takes the click ID's medium",
+      "params": { "utm_source": "google", "gclid": "g1" },
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "google", "utm_medium": "cpc", "click_id": "g1", "click_id_type": "gclid" }
+    },
+    {
+      "name": "utm_source alone has an unknown medium",
+      "params": { "utm_source": "partner" },
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "partner", "utm_medium": "unknown" }
+    },
+    {
+      "name": "term and content pass through",
+      "params": { "utm_source": "bing", "utm_medium": "cpc", "utm_term": "pid tuning", "utm_content": "ad-b" },
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "bing", "utm_medium": "cpc", "utm_term": "pid tuning", "utm_content": "ad-b" }
+    },
+    {
+      "name": "gclid with no UTMs is google cpc",
+      "params": { "gclid": "g1" },
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "google", "utm_medium": "cpc", "click_id": "g1", "click_id_type": "gclid" }
+    },
+    {
+      "name": "gclid beats fbclid when both are present",
+      "params": { "fbclid": "f1", "gclid": "g1" },
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "google", "utm_medium": "cpc", "click_id": "g1", "click_id_type": "gclid" }
+    },
+    {
+      "name": "li_fat_id is linkedin cpc",
+      "params": { "li_fat_id": "l1" },
+      "referrer": "https://www.linkedin.com/feed/",
+      "host": "mysite.com",
+      "expect": { "utm_source": "linkedin", "utm_medium": "cpc", "click_id": "l1", "click_id_type": "li_fat_id" }
+    },
+    {
+      "name": "ScCid is case sensitive and maps to snapchat",
+      "params": { "ScCid": "s1" },
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "snapchat", "utm_medium": "cpc", "click_id": "s1", "click_id_type": "ScCid" }
+    },
+    {
+      "name": "empty utm_source falls through to the referrer",
+      "params": { "utm_source": "" },
+      "referrer": "https://duckduckgo.com/",
+      "host": "mysite.com",
+      "expect": { "utm_source": "duckduckgo", "utm_medium": "organic" }
+    },
+    {
+      "name": "google country domain is organic",
+      "params": {},
+      "referrer": "https://www.google.co.uk/search",
+      "host": "mysite.com",
+      "expect": { "utm_source": "google", "utm_medium": "organic" }
+    },
+    {
+      "name": "referrer host case is ignored",
+      "params": {},
+      "referrer": "https://WWW.BING.COM/",
+      "host": "mysite.com",
+      "expect": { "utm_source": "bing", "utm_medium": "organic" }
+    },
+    {
+      "name": "t.co is twitter social",
+      "params": {},
+      "referrer": "https://t.co/abc",
+      "host": "mysite.com",
+      "expect": { "utm_source": "twitter", "utm_medium": "social" }
+    },
+    {
+      "name": "mailchimp click tracker is email",
+      "params": {},
+      "referrer": "https://us1.list-manage.com/track/click",
+      "host": "mysite.com",
+      "expect": { "utm_source": "mailchimp", "utm_medium": "email" }
+    },
+    {
+      "name": "unlisted site is a referral named by its host",
+      "params": {},
+      "referrer": "https://blog.example.org/post",
+      "host": "mysite.com",
+      "expect": { "utm_source": "blog.example.org", "utm_medium": "referral" }
+    },
+    {
+      "name": "same-host referrer is internal navigation, nothing captured",
+      "params": {},
+      "referrer": "https://mysite.com/about",
+      "host": "mysite.com",
+      "expect": {}
+    },
+    {
+      "name": "no referrer is direct",
+      "params": {},
+      "referrer": "",
+      "host": "mysite.com",
+      "expect": { "utm_source": "direct", "utm_medium": "direct" }
+    },
+    {
+      "name": "unparseable referrer is an unknown referral",
+      "params": {},
+      "referrer": "not a url",
+      "host": "mysite.com",
+      "expect": { "utm_source": "unknown", "utm_medium": "referral" }
+    }
+  ],
+
+  "weights": [
+    { "name": "no touches", "model": "last", "touches": [], "expect": [] },
+    { "name": "single touch takes everything", "model": "linear", "touches": [{ "created_at": "2026-12-01 10:00:00" }], "expect": [1] },
+    {
+      "name": "last",
+      "model": "last",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }, { "created_at": "2026-12-03 10:00:00" }],
+      "expect": [0, 0, 1]
+    },
+    {
+      "name": "first",
+      "model": "first",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }, { "created_at": "2026-12-03 10:00:00" }],
+      "expect": [1, 0, 0]
+    },
+    {
+      "name": "linear",
+      "model": "linear",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }, { "created_at": "2026-12-03 10:00:00" }, { "created_at": "2026-12-04 10:00:00" }],
+      "expect": [0.25, 0.25, 0.25, 0.25]
+    },
+    {
+      "name": "position with two touches splits evenly",
+      "model": "position",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }],
+      "expect": [0.5, 0.5]
+    },
+    {
+      "name": "position with three touches",
+      "model": "position",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }, { "created_at": "2026-12-03 10:00:00" }],
+      "expect": [0.4, 0.2, 0.4]
+    },
+    {
+      "name": "position with five touches shares the middle 20%",
+      "model": "position",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }, { "created_at": "2026-12-03 10:00:00" }, { "created_at": "2026-12-04 10:00:00" }, { "created_at": "2026-12-05 10:00:00" }],
+      "expect": [0.4, 0.066667, 0.066667, 0.066667, 0.4]
+    },
+    {
+      "name": "time decay, two touches one half-life apart",
+      "model": "time",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-08 10:00:00" }],
+      "expect": [0.333333, 0.666667]
+    },
+    {
+      "name": "time decay, three touches a half-life apart each",
+      "model": "time",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-08 10:00:00" }, { "created_at": "2026-12-15 10:00:00" }],
+      "expect": [0.142857, 0.285714, 0.571429]
+    },
+    {
+      "name": "unknown model behaves as last",
+      "model": "nope",
+      "touches": [{ "created_at": "2026-12-01 10:00:00" }, { "created_at": "2026-12-02 10:00:00" }],
+      "expect": [0, 1]
+    }
+  ],
+
+  "recover": [
+    {
+      "name": "a touch that is not Direct is left alone",
+      "touch": { "utm_source": "google", "utm_medium": "organic", "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": {}
+    },
+    {
+      "name": "mailchimp campaign param with no UTMs",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "mc_cid": "abc", "mc_eid": "def" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": { "recovered_source": "mailchimp", "recovered_medium": "email", "recovery_confidence": "high", "recovery_reason": "tracking_param", "recovery_detail": "mc_cid" }
+    },
+    {
+      "name": "hubspot email param",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "_hsenc": "x" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": { "recovered_source": "hubspot", "recovered_medium": "email", "recovery_confidence": "high", "recovery_reason": "tracking_param", "recovery_detail": "_hsenc" }
+    },
+    {
+      "name": "hubspot ads params name the network",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "hsa_cam": "123", "hsa_net": "adwords" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": { "recovered_source": "google", "recovered_medium": "cpc", "recovery_confidence": "high", "recovery_reason": "tracking_param", "recovery_detail": "hsa_cam" }
+    },
+    {
+      "name": "srsltid is google with medium confidence",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "srsltid": "x" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": { "recovered_source": "google", "recovered_medium": "organic", "recovery_confidence": "medium", "recovery_reason": "tracking_param", "recovery_detail": "srsltid" }
+    },
+    {
+      "name": "return visit takes the earlier touch's source and campaign",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-10T15:00:00Z" },
+      "context": {
+        "priorTouches": [
+          { "utm_source": "linkedin", "utm_medium": "social", "created_at": "2026-12-01T15:00:00Z" },
+          { "utm_source": "google", "utm_medium": "cpc", "utm_campaign": "brand", "click_id": "g1", "created_at": "2026-12-07T15:00:00Z" },
+          { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-09T15:00:00Z" }
+        ]
+      },
+      "expect": { "recovered_source": "google", "recovered_medium": "cpc", "recovered_campaign": "brand", "recovery_confidence": "medium", "recovery_reason": "return_visit", "recovery_detail": "google/cpc 3 days earlier" }
+    },
+    {
+      "name": "an earlier touch outside the lookback window does not count",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-10T15:00:00Z" },
+      "context": {
+        "lookbackDays": 30,
+        "priorTouches": [{ "utm_source": "google", "utm_medium": "cpc", "created_at": "2026-11-01T15:00:00Z" }]
+      },
+      "expect": { "recovered_source": null, "recovered_medium": null, "recovery_confidence": null, "recovery_reason": "unknown" }
+    },
+    {
+      "name": "tracking param beats a return visit",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "mc_eid": "def" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "priorTouches": [{ "utm_source": "google", "utm_medium": "cpc", "created_at": "2026-12-07T15:00:00Z" }] },
+      "expect": { "recovered_source": "mailchimp", "recovered_medium": "email", "recovery_confidence": "high", "recovery_reason": "tracking_param", "recovery_detail": "mc_eid" }
+    },
+    {
+      "name": "instagram in-app browser",
+      "touch": {
+        "utm_source": "direct",
+        "utm_medium": "direct",
+        "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22B83 Instagram 356.0.0.31.90 (iPhone15,2; iOS 18_1; en_US; en; scale=3.00; 1179x2556; 664350000)",
+        "created_at": "2026-12-10T15:00:00Z"
+      },
+      "context": {},
+      "expect": { "recovered_source": "instagram", "recovered_medium": "social", "recovery_confidence": "medium", "recovery_reason": "in_app_browser", "recovery_detail": "instagram app" }
+    },
+    {
+      "name": "facebook in-app browser",
+      "touch": {
+        "utm_source": "direct",
+        "utm_medium": "direct",
+        "user_agent": "Mozilla/5.0 (Linux; Android 14; SM-S918U) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/489.0.0.66.81;]",
+        "created_at": "2026-12-10T15:00:00Z"
+      },
+      "context": {},
+      "expect": { "recovered_source": "facebook", "recovered_medium": "social", "recovery_confidence": "medium", "recovery_reason": "in_app_browser", "recovery_detail": "facebook app" }
+    },
+    {
+      "name": "linkedin in-app browser",
+      "touch": {
+        "utm_source": "direct",
+        "utm_medium": "direct",
+        "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [LinkedInApp]/9.30.1234",
+        "created_at": "2026-12-10T15:00:00Z"
+      },
+      "context": {},
+      "expect": { "recovered_source": "linkedin", "recovered_medium": "social", "recovery_confidence": "medium", "recovery_reason": "in_app_browser", "recovery_detail": "linkedin app" }
+    },
+    {
+      "name": "campaign-only landing page, trailing slash ignored",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "page_url": "https://mysite.com/lp/fall-webinar/?x=1", "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "campaignPages": [{ "path": "/lp/fall-webinar", "source": "mailchimp", "medium": "email", "campaign": "fall-webinar" }] },
+      "expect": { "recovered_source": "mailchimp", "recovered_medium": "email", "recovered_campaign": "fall-webinar", "recovery_confidence": "medium", "recovery_reason": "campaign_page", "recovery_detail": "/lp/fall-webinar" }
+    },
+    {
+      "name": "self-reported answer is the last resort, low confidence",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "page_url": "https://mysite.com/apply/", "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "selfReported": "A colleague told me about you" },
+      "expect": { "recovered_source": "referral", "recovered_medium": "self_reported", "recovery_confidence": "low", "recovery_reason": "self_reported", "recovery_detail": "A colleague told me about you" }
+    },
+    {
+      "name": "nothing to go on stays Direct, truly unknown",
+      "touch": {
+        "utm_source": "direct",
+        "utm_medium": "direct",
+        "page_url": "https://mysite.com/",
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "created_at": "2026-12-10T15:00:00Z"
+      },
+      "context": { "selfReported": "" },
+      "expect": { "recovered_source": null, "recovered_medium": null, "recovery_confidence": null, "recovery_reason": "unknown" }
+    }
+  ],
+
+  "journey_credits": [
+    {
+      "name": "unrecovered Direct stays in the path and takes no credit",
+      "touches": [
+        { "utm_source": "google", "utm_medium": "cpc", "click_id": "g1", "created_at": "2026-12-01T10:00:00Z" },
+        { "utm_source": "direct", "utm_medium": "direct", "recovery_reason": "unknown", "created_at": "2026-12-08T10:00:00Z" }
+      ],
+      "expect": [
+        { "last": 1, "first": 1, "linear": 1, "position": 1, "time": 1 },
+        { "last": 0, "first": 0, "linear": 0, "position": 0, "time": 0 }
+      ]
+    },
+    {
+      "name": "recovered Direct takes credit like any other touch",
+      "touches": [
+        { "utm_source": "google", "utm_medium": "cpc", "click_id": "g1", "created_at": "2026-12-01T10:00:00Z" },
+        { "utm_source": "direct", "utm_medium": "direct", "recovered_source": "mailchimp", "recovered_medium": "email", "created_at": "2026-12-08T10:00:00Z" }
+      ],
+      "expect": [
+        { "last": 0, "first": 1, "linear": 0.5, "position": 0.5, "time": 0.333333 },
+        { "last": 1, "first": 0, "linear": 0.5, "position": 0.5, "time": 0.666667 }
+      ]
+    },
+    {
+      "name": "Direct is the only touch, so it takes the credit",
+      "touches": [
+        { "utm_source": "direct", "utm_medium": "direct", "recovery_reason": "unknown", "created_at": "2026-12-01T10:00:00Z" },
+        { "utm_source": "direct", "utm_medium": "direct", "recovery_reason": "unknown", "created_at": "2026-12-08T10:00:00Z" }
+      ],
+      "expect": [
+        { "last": 0, "first": 1, "linear": 0.5, "position": 0.5, "time": 0.333333 },
+        { "last": 1, "first": 0, "linear": 0.5, "position": 0.5, "time": 0.666667 }
+      ]
+    }
+  ]
+}
