@@ -498,4 +498,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app };
+module.exports = { app, JOURNEY_FIELDS };

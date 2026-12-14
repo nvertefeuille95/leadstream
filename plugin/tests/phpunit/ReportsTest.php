@@ -47,6 +47,51 @@ final class ReportsTest extends TestCase {
 		$this->assertSame( 100.0, $result[0]['percentage'] );
 	}
 
+	public function test_aggregate_credits_recovered_direct_as_its_recovered_source(): void {
+		$events = array(
+			array(
+				'touches' => array(
+					array(
+						'utm_source'   => 'google',
+						'utm_medium'   => 'cpc',
+						'utm_campaign' => 'brand',
+					),
+					array(
+						'utm_source'         => 'direct',
+						'utm_medium'         => 'direct',
+						'recovered_source'   => 'mailchimp',
+						'recovered_medium'   => 'email',
+						'recovered_campaign' => 'fall',
+					),
+				),
+			),
+		);
+
+		$this->assertSame( 'mailchimp', Reports::aggregate( $events, 'last', 'utm_source' )[0]['value'] );
+		$this->assertSame( 'email', Reports::aggregate( $events, 'last', 'utm_medium' )[0]['value'] );
+		$this->assertSame( 'fall', Reports::aggregate( $events, 'last', 'utm_campaign' )[0]['value'] );
+	}
+
+	public function test_aggregate_gives_unrecovered_direct_no_credit_unless_alone(): void {
+		$direct = array(
+			'utm_source' => 'direct',
+			'utm_medium' => 'direct',
+		);
+		$google = array(
+			'utm_source' => 'google',
+			'utm_medium' => 'cpc',
+		);
+
+		$mixed = Reports::aggregate( array( array( 'touches' => array( $google, $direct ) ) ), 'last', 'utm_source' );
+		$this->assertCount( 1, $mixed );
+		$this->assertSame( 'google', $mixed[0]['value'] );
+		$this->assertSame( 1.0, $mixed[0]['conversions'] );
+
+		$alone = Reports::aggregate( array( array( 'touches' => array( $direct ) ) ), 'last', 'utm_source' );
+		$this->assertSame( 'direct', $alone[0]['value'] );
+		$this->assertSame( 1.0, $alone[0]['conversions'] );
+	}
+
 	public function test_aggregate_first_click_credits_only_first_touch(): void {
 		$events = array(
 			array(

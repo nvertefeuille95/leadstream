@@ -121,6 +121,16 @@ final class AttributionTest extends TestCase {
 		}
 	}
 
+	public function test_timestamp_of_reads_mysql_utc_and_iso_alike(): void {
+		$mysql = Attribution::timestamp_of( array( 'created_at' => '2026-12-01 10:00:00' ) );
+		$iso   = Attribution::timestamp_of( array( 'created_at' => '2026-12-01T10:00:00Z' ) );
+
+		$this->assertSame( 1796119200, $mysql );
+		$this->assertSame( $mysql, $iso );
+		$this->assertSame( 0, Attribution::timestamp_of( array() ) );
+		$this->assertSame( 0, Attribution::timestamp_of( array( 'created_at' => 'not a date' ) ) );
+	}
+
 	public function test_unknown_model_falls_back_to_last(): void {
 		$touches = array(
 			array( 'utm_source' => 'a' ),

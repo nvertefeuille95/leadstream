@@ -75,7 +75,7 @@ final class Reports {
 
 			$weighted = Attribution::apply( $touches, $model );
 			foreach ( $weighted as $touch ) {
-				$value  = self::extract_dimension( $touch, $dimension );
+				$value  = self::extract_dimension( self::credited_as( $touch ), $dimension );
 				$credit = isset( $touch['credit'] ) ? (float) $touch['credit'] : 0.0;
 				if ( $credit <= 0.0 ) {
 					continue;
@@ -114,6 +114,19 @@ final class Reports {
 			'conversions'                => $conversions,
 			'unique_visitors'            => count( $visitors ),
 			'avg_touches_per_conversion' => $conversions > 0 ? round( $total_touches / $conversions, 2 ) : 0.0,
+		);
+	}
+
+	/**
+	 * The dimensions a touch takes credit under: a recovered Direct touch
+	 * counts as its recovered source, medium and campaign.
+	 */
+	private static function credited_as( array $touch ): array {
+		$as = Recovery::effective( $touch );
+		return array(
+			'utm_source'   => $as['source'],
+			'utm_medium'   => $as['medium'],
+			'utm_campaign' => $as['campaign'],
 		);
 	}
 

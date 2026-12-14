@@ -75,6 +75,17 @@ final class Rest {
 			$referrer = (string) $request->get_param( 'referrer' );
 		}
 
+		// Crawlers and testing tools are not visitors: store nothing, set no
+		// cookies.
+		if ( Bots::is_bot( self::user_agent() ) ) {
+			return rest_ensure_response(
+				array(
+					'captured' => false,
+					'bot'      => true,
+				)
+			);
+		}
+
 		$params       = self::extract_query_params( $url );
 		$current_host = self::host_from_url( $url );
 
@@ -107,6 +118,7 @@ final class Rest {
 				'page_url'   => $url,
 				'ip_hash'    => self::ip_hash(),
 				'user_agent' => self::user_agent(),
+				'params'     => Recovery::tracking_params( $params ),
 			)
 		);
 

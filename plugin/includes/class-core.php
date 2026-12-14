@@ -24,6 +24,7 @@ final class Core {
 
 	public function init(): void {
 		load_plugin_textdomain( 'leadstream', false, dirname( LEADSTREAM_BASENAME ) . '/languages' );
+		Activator::maybe_upgrade();
 		Assets::register();
 		Capture::register();
 		Forms\GravityForms::register();

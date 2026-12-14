@@ -2,7 +2,9 @@
 /**
  * Gravity Forms integration. Sets mapped hidden fields from the submitter's
  * cookies at submit time (never in rendered HTML, which page caches share)
- * and stores attribution as entry meta on submission.
+ * and stores attribution as entry meta on submission. The full journey
+ * (every touch with each model's credit) is stored as entry meta too and
+ * added to Webhooks Add-On requests.
  *
  * @package LeadStream
  */
@@ -59,7 +61,8 @@ final class GravityForms {
 		// its inputs input_<id>, which carries no hint of the field's purpose.
 		add_filter( 'gform_field_css_class', array( __CLASS__, 'field_css_class' ), 10, 2 );
 
-		add_action( 'gform_after_submission', array( __CLASS__, 'attach_meta' ), 10, 1 );
+		add_action( 'gform_after_submission', array( __CLASS__, 'attach_meta' ), 10, 2 );
+		add_filter( 'gform_webhooks_request_data', array( __CLASS__, 'add_journey_to_webhook' ), 10, 4 );
 		add_filter( 'gform_custom_merge_tags', array( __CLASS__, 'register_merge_tags' ), 10, 1 );
 		add_filter( 'gform_replace_merge_tags', array( __CLASS__, 'replace_merge_tags' ), 10, 1 );
 		add_filter( 'gform_notification', array( __CLASS__, 'maybe_append_attribution' ), 10, 1 );
@@ -84,8 +87,10 @@ final class GravityForms {
 		return class_exists( '\GFForms' );
 	}
 
-	public static function attach_meta( array $entry ): void {
+	public static function attach_meta( array $entry, $form = array() ): void {
 		$entry_id = isset( $entry['id'] ) ? (int) $entry['id'] : 0;
+		$journey  = \LeadStream\Journey::for_current_visitor( self::self_reported( $entry, $form ) );
+		$json     = empty( $journey ) ? '' : (string) wp_json_encode( $journey );
 
 		if ( $entry_id > 0 && function_exists( 'gform_update_meta' ) ) {
 			foreach ( self::FIELD_KEYS as $key ) {
@@ -94,16 +99,94 @@ final class GravityForms {
 					gform_update_meta( $entry_id, 'leadstream_' . $key, $value );
 				}
 			}
+			if ( '' !== $json ) {
+				gform_update_meta( $entry_id, \LeadStream\Journey::KEY, $json );
+			}
 		}
 
 		\LeadStream\Events::record(
 			array(
 				'form_source' => 'gravity',
 				'form_id'     => isset( $entry['form_id'] ) ? (string) $entry['form_id'] : null,
+				'journey'     => $json,
 			)
 		);
 
 		self::maybe_enqueue_google_ads_upload( $entry );
+	}
+
+	/**
+	 * The entry's "how did you hear about us" answer: the value of the first
+	 * field named self_reported or labelled with the question. Empty when
+	 * the form has no such field.
+	 *
+	 * @param array $entry GF entry.
+	 * @param mixed $form  GF form.
+	 */
+	public static function self_reported( array $entry, $form ): string {
+		if ( ! is_array( $form ) || empty( $form['fields'] ) || ! is_array( $form['fields'] ) ) {
+			return '';
+		}
+		foreach ( $form['fields'] as $field ) {
+			$name  = is_object( $field ) ? ( $field->inputName ?? '' ) : ( $field['inputName'] ?? '' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+			$label = is_object( $field ) ? ( $field->label ?? '' ) : ( $field['label'] ?? '' );
+			$id    = is_object( $field ) ? ( $field->id ?? '' ) : ( $field['id'] ?? '' );
+			if ( ! \LeadStream\Journey::is_self_reported_field( (string) $name, (string) $label ) ) {
+				continue;
+			}
+			$value = $entry[ (string) $id ] ?? '';
+			if ( is_string( $value ) && '' !== trim( $value ) ) {
+				return trim( $value );
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Add the journey to a Webhooks Add-On request as leadstream_journey:
+	 * a list of touches, oldest first, each with its credit under every
+	 * model. Follows the "add leadstream fields to every form" setting.
+	 *
+	 * Feeds can run in a background request with no visitor cookie, so the
+	 * journey comes from the entry meta attach_meta() saved. A feed that
+	 * runs before that (same request) builds it from the cookie instead.
+	 *
+	 * @param mixed $request_data Request body as an array.
+	 * @param mixed $feed         Webhook feed (unused).
+	 * @param mixed $entry        GF entry.
+	 * @param mixed $form         GF form.
+	 */
+	public static function add_journey_to_webhook( $request_data, $feed = null, $entry = null, $form = null ) {
+		unset( $feed );
+		if ( ! is_array( $request_data ) || ! is_array( $entry ) ) {
+			return $request_data;
+		}
+		if ( ! get_option( 'leadstream_gf_auto_inject', true ) ) {
+			return $request_data;
+		}
+		$journey = self::stored_journey( $entry );
+		if ( empty( $journey ) ) {
+			$journey = \LeadStream\Journey::for_current_visitor( self::self_reported( $entry, $form ) );
+		}
+		if ( ! empty( $journey ) ) {
+			$request_data[ \LeadStream\Journey::KEY ] = $journey;
+		}
+		return $request_data;
+	}
+
+	/**
+	 * The journey saved on an entry, as an array; empty when there is none.
+	 *
+	 * @param mixed $entry GF entry.
+	 */
+	public static function stored_journey( $entry ): array {
+		$entry_id = is_array( $entry ) && isset( $entry['id'] ) ? (int) $entry['id'] : 0;
+		if ( $entry_id <= 0 || ! function_exists( 'gform_get_meta' ) ) {
+			return array();
+		}
+		$meta    = gform_get_meta( $entry_id, \LeadStream\Journey::KEY );
+		$journey = is_string( $meta ) && '' !== $meta ? json_decode( $meta, true ) : null;
+		return is_array( $journey ) ? $journey : array();
 	}
 
 	private static function maybe_enqueue_google_ads_upload( array $entry ): void {
@@ -428,7 +511,9 @@ final class GravityForms {
 			}
 		}
 
-		if ( empty( $rows ) ) {
+		$journey = \LeadStream\Journey::lines( self::stored_journey( $entry ) );
+
+		if ( empty( $rows ) && empty( $journey ) ) {
 			return;
 		}
 
@@ -441,7 +526,16 @@ final class GravityForms {
 			echo '<td style="padding:4px 0;word-break:break-word">' . esc_html( $value ) . '</td>';
 			echo '</tr>';
 		}
-		echo '</tbody></table></div></div>';
+		echo '</tbody></table>';
+		if ( ! empty( $journey ) ) {
+			echo '<h4 style="margin:12px 0 4px">' . esc_html__( 'Journey', 'leadstream' ) . '</h4>';
+			echo '<ol style="margin:0 0 0 1.4em;word-break:break-word">';
+			foreach ( $journey as $line ) {
+				echo '<li>' . esc_html( $line ) . '</li>';
+			}
+			echo '</ol>';
+		}
+		echo '</div></div>';
 	}
 
 	public static function label_for( string $key ): string {

@@ -2,7 +2,9 @@
 /**
  * Elementor Pro Forms integration. Injects leadstream_* fields into the
  * submission record so notifications, webhooks, and Mailchimp/ActiveCampaign
- * integrations see attribution without any admin field setup.
+ * integrations see attribution without any admin field setup. The full
+ * journey (every touch with each model's credit) is added to the Webhook
+ * action's request and stored with the LeadStream event.
  *
  * @package LeadStream
  */
@@ -10,6 +12,7 @@
 namespace LeadStream\Forms;
 
 use LeadStream\Cookies;
+use LeadStream\Journey;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -36,6 +39,10 @@ final class ElementorForms {
 		// Elementor email on the site, including user auto-responders if
 		// configured.
 		add_filter( 'elementor_pro/forms/wp_mail_message', array( __CLASS__, 'append_attribution_to_email' ) );
+
+		// The Webhook action builds its request from the record; add the
+		// journey to it.
+		add_filter( 'elementor_pro/forms/webhooks/request_args', array( __CLASS__, 'add_journey_to_webhook' ), 10, 2 );
 	}
 
 	public static function is_active(): bool {
@@ -74,14 +81,70 @@ final class ElementorForms {
 		if ( is_object( $record ) && method_exists( $record, 'get_form_settings' ) ) {
 			$form_id = (string) $record->get_form_settings( 'id' );
 		}
+		$journey = Journey::for_current_visitor( self::self_reported( $record ) );
+
 		\LeadStream\Events::record(
 			array(
 				'form_source' => 'elementor',
 				'form_id'     => '' !== $form_id ? $form_id : null,
+				'journey'     => empty( $journey ) ? '' : (string) wp_json_encode( $journey ),
 			)
 		);
 
 		self::maybe_enqueue_google_ads_upload( $record );
+	}
+
+	/**
+	 * Add the journey to the Webhook action's request body as
+	 * leadstream_journey: a list of touches, oldest first, each with its
+	 * credit under every model. Follows the "inject attribution" setting.
+	 *
+	 * @param mixed $args   wp_remote_post() arguments; body is an array.
+	 * @param mixed $record Elementor Pro Form_Record.
+	 */
+	public static function add_journey_to_webhook( $args, $record = null ) {
+		if ( ! is_array( $args ) || ! isset( $args['body'] ) || ! is_array( $args['body'] ) ) {
+			return $args;
+		}
+		if ( ! get_option( 'leadstream_elementor_auto_inject', true ) ) {
+			return $args;
+		}
+		$journey = Journey::for_current_visitor( self::self_reported( $record ) );
+		if ( ! empty( $journey ) ) {
+			$args['body'][ Journey::KEY ] = $journey;
+		}
+		return $args;
+	}
+
+	/**
+	 * The record's "how did you hear about us" answer: the value of the
+	 * first field with the ID self_reported or labelled with the question.
+	 * Empty when the form has no such field.
+	 *
+	 * @param mixed $record Elementor Pro Form_Record.
+	 */
+	public static function self_reported( $record ): string {
+		if ( ! is_object( $record ) || ! method_exists( $record, 'get' ) ) {
+			return '';
+		}
+		$fields = $record->get( 'fields' );
+		if ( ! is_array( $fields ) ) {
+			return '';
+		}
+		foreach ( $fields as $key => $field ) {
+			if ( ! is_array( $field ) ) {
+				continue;
+			}
+			$id = (string) ( $field['id'] ?? $key );
+			if ( ! Journey::is_self_reported_field( $id, (string) ( $field['title'] ?? '' ) ) ) {
+				continue;
+			}
+			$value = $field['value'] ?? '';
+			if ( is_string( $value ) && '' !== trim( $value ) ) {
+				return trim( $value );
+			}
+		}
+		return '';
 	}
 
 	private static function maybe_enqueue_google_ads_upload( $record ): void {

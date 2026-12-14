@@ -60,6 +60,7 @@ final class Capture {
 				'page_url'   => $current_url,
 				'ip_hash'    => self::ip_hash(),
 				'user_agent' => self::user_agent(),
+				'params'     => self::tracking_params(),
 			)
 		);
 
@@ -104,6 +105,10 @@ final class Capture {
 		if ( ! empty( $_COOKIE[ self::SESSION_COOKIE ] ) ) {
 			return false;
 		}
+		// Crawlers and testing tools are not visitors.
+		if ( Bots::is_bot( self::user_agent() ) ) {
+			return false;
+		}
 		// Consent enforcement lives in JS where browser-side APIs are available.
 		if ( get_option( 'leadstream_require_consent', false ) ) {
 			return false;
@@ -143,6 +148,19 @@ final class Capture {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Query params Direct recovery reads (mc_cid, _hsenc, hsa_*, srsltid).
+	 */
+	private static function tracking_params(): array {
+		$out = array();
+		foreach ( $_GET as $key => $value ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			if ( is_string( $value ) ) {
+				$out[ (string) $key ] = sanitize_text_field( wp_unslash( $value ) );
+			}
+		}
+		return Recovery::tracking_params( $out );
 	}
 
 	private static function set_cookie( string $name, string $value, int $expires ): void {
