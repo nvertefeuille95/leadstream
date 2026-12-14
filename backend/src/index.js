@@ -30,6 +30,7 @@ const { classify, isDirect } = require('./lib/classifier');
 const { recover } = require('./lib/recovery');
 const { journeyCredits } = require('./lib/attribution');
 const { memoryStore, firestoreStore } = require('./lib/store');
+const { isBot } = require('./lib/bots');
 
 const app = express();
 
@@ -353,6 +354,9 @@ app.post('/v1/collect', route(async (req, res) => {
 
   res.set('Access-Control-Allow-Origin', req.get('origin'));
   res.set('Access-Control-Allow-Credentials', 'true');
+
+  // Crawlers and testing tools are not visitors: store nothing, set no cookies.
+  if (isBot(req.get('user-agent'))) return res.json({ captured: false, bot: true });
 
   const existing = readCookies(req.get('cookie'));
   const visitorId = UUID_V4.test(existing.visitor || '') ? existing.visitor : crypto.randomUUID();

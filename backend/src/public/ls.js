@@ -63,6 +63,9 @@
 
 		if (typeof window.fetch !== 'function') return Promise.resolve();
 
+		// Browsers driven by automation (test tools, scrapers) are not visitors.
+		if (navigator.webdriver) return Promise.resolve();
+
 		return fetch(BASE + '/v1/collect', {
 			method: 'POST',
 			credentials: 'include',

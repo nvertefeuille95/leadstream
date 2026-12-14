@@ -174,6 +174,26 @@ test('the standalone script is served as cacheable JavaScript that parses', asyn
   assert.doesNotThrow(() => new (require('node:vm').Script)(source));
 });
 
+test('a bot visit is not stored and sets no cookies', async () => {
+  const googlebot = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+  const bot = await collect({ url: 'https://www.mysite.com/?gclid=g-bot', referrer: '' }, { userAgent: googlebot });
+  assert.equal(bot.status, 200);
+  assert.deepEqual(await bot.json(), { captured: false, bot: true });
+  assert.deepEqual(bot.headers.getSetCookie(), []);
+  assert.equal(bot.headers.get('access-control-allow-origin'), ORIGIN);
+
+  // Even with a real visitor's cookie, a bot request adds nothing to the journey.
+  const person = await collect({ url: 'https://www.mysite.com/?gclid=g-person', referrer: '' });
+  const visitorId = (await person.json()).visitor_id;
+  await collect(
+    { url: 'https://www.mysite.com/?gclid=g-bot-2', referrer: '' },
+    { userAgent: googlebot, cookie: `leadstream_visitor=${visitorId}` }
+  );
+  const lead = await (await identify({ visitor_id: visitorId, email: 'bot-check@example.com' })).json();
+  assert.equal(lead.journey.length, 1);
+});
+
 test('preflight for collect allows credentials from the calling origin', async () => {
   const res = await fetch(base + '/v1/collect', { method: 'OPTIONS', headers: { Origin: ORIGIN } });
   assert.equal(res.status, 204);
