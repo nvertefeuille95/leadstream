@@ -18,16 +18,28 @@ defined( 'ABSPATH' ) || exit;
 
 final class ElementorForms {
 
+	/**
+	 * The "title: value" lines of the fields added to the current record,
+	 * as Elementor's Email action prints them for [all-fields].
+	 *
+	 * @var string[]
+	 */
+	private static $injected_lines = array();
+
 	public static function register(): void {
 		if ( ! self::is_active() ) {
 			return;
 		}
 		// Inject at process time (after validation, BEFORE form actions run).
-		// Adds fields to the record array. Useful for custom actions that
-		// iterate $record->get('fields'); does NOT affect the Email action's
-		// body or the Submissions UI, both of which read from the form's
-		// defined field list rather than the runtime record.
+		// Every action reads the same record, so the fields reach Collect
+		// Submissions, the Webhook action and any other action that sends
+		// every field.
 		add_action( 'elementor_pro/forms/process', array( __CLASS__, 'inject_attribution' ), 5, 1 );
+
+		// The Email action prints every record field for [all-fields]. Take
+		// the injected ones back out, so emails only carry attribution when
+		// the opt-in block below is on.
+		add_filter( 'elementor_pro/forms/wp_mail_message', array( __CLASS__, 'remove_injected_fields_from_email' ), 5 );
 
 		// record_submission writes to our own events table and queues ad
 		// platform uploads. Runs after actions complete.
@@ -51,29 +63,66 @@ final class ElementorForms {
 
 	/**
 	 * Adds one hidden field per non-empty attribution cookie. Field ids are
-	 * prefixed with leadstream_ to avoid colliding with admin-defined fields.
+	 * prefixed with leadstream_ to avoid colliding with admin-defined fields;
+	 * a field the form already defines under that id is left as it is.
+	 *
+	 * Form_Record has no method that adds a field, so the field list is read
+	 * with get(), extended and written back with set().
 	 *
 	 * @param object $record Elementor Pro Form_Record.
 	 */
 	public static function inject_attribution( $record ): void {
+		self::$injected_lines = array();
+
 		if ( ! get_option( 'leadstream_elementor_auto_inject', true ) ) {
 			return;
 		}
-		if ( ! is_object( $record ) || ! method_exists( $record, 'set_field' ) ) {
+		if ( ! is_object( $record ) || ! method_exists( $record, 'get' ) || ! method_exists( $record, 'set' ) ) {
 			return;
 		}
 
-		foreach ( Cookies::all() as $key => $value ) {
-			$record->set_field(
-				array(
-					'id'        => 'leadstream_' . $key,
-					'type'      => 'hidden',
-					'title'     => 'LeadStream ' . str_replace( '_', ' ', $key ),
-					'value'     => $value,
-					'raw_value' => $value,
-				)
-			);
+		$fields = $record->get( 'fields' );
+		if ( ! is_array( $fields ) ) {
+			$fields = array();
 		}
+
+		foreach ( Cookies::all() as $key => $value ) {
+			$id = 'leadstream_' . $key;
+			if ( isset( $fields[ $id ] ) ) {
+				continue;
+			}
+			$title         = 'LeadStream ' . str_replace( '_', ' ', $key );
+			$fields[ $id ] = array(
+				'id'        => $id,
+				'type'      => 'hidden',
+				'title'     => $title,
+				'value'     => $value,
+				'raw_value' => $value,
+				'required'  => false,
+			);
+
+			self::$injected_lines[] = $title . ': ' . $value;
+		}
+
+		$record->set( 'fields', $fields );
+	}
+
+	/**
+	 * Remove the injected fields from an Elementor email body. The Email
+	 * action writes each record field as "title: value" plus a line break
+	 * (<br> in HTML emails, a newline in plain text) wherever the content
+	 * uses [all-fields].
+	 *
+	 * @param mixed $email_text Email body.
+	 */
+	public static function remove_injected_fields_from_email( $email_text ) {
+		if ( ! is_string( $email_text ) ) {
+			return $email_text;
+		}
+		foreach ( self::$injected_lines as $line ) {
+			$email_text = str_replace( array( $line . '<br>', $line . "\n" ), '', $email_text );
+		}
+		return $email_text;
 	}
 
 	public static function record_submission( $record ): void {
