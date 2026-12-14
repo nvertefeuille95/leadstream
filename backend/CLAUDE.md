@@ -28,7 +28,7 @@
 
 ## Deployment
 
-`gcloud builds submit --project=leadstream-dev --config=cloudbuild.yaml .` from the `backend/` directory. The Cloud Build pipeline builds the image, pushes to Artifact Registry, and deploys to Cloud Run with the runtime service account (`leadstream-cloudrun@<project>.iam.gserviceaccount.com`).
+`gcloud builds submit --project=leadstream-dev --config=cloudbuild.yaml --substitutions=COMMIT_SHA=$(git rev-parse --short HEAD) .` from the `backend/` directory. A manual submit has no `COMMIT_SHA` of its own, so the build fails without that flag. The Cloud Build pipeline builds the image, pushes to Artifact Registry, and deploys to Cloud Run with the runtime service account (`leadstream-cloudrun@<project>.iam.gserviceaccount.com`).
 
 ## Don't
 

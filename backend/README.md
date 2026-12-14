@@ -93,8 +93,11 @@ The GCP project, billing, APIs, Firestore database, runtime service account, and
 
 ```powershell
 cd C:\Users\User\Projects\leadstream\backend
-gcloud builds submit --project=leadstream-dev --config=cloudbuild.yaml .
+gcloud builds submit --project=leadstream-dev --config=cloudbuild.yaml `
+  --substitutions=COMMIT_SHA=$(git rev-parse --short HEAD) .
 ```
+
+`COMMIT_SHA` is the image tag. Cloud Build only fills it in for builds started by a repo trigger, so a manual `gcloud builds submit` has to pass it or the build fails on an empty tag.
 
 Cloud Build will build the image, push to Artifact Registry, and deploy to Cloud Run with the runtime service account. First deployment takes ~3-5 minutes; subsequent deploys ~1-2 minutes.
 
@@ -151,14 +154,15 @@ The plugin will then POST events to `<backend>/v1/events` and have the browser h
 ```powershell
 # Provision leadstream-staging the same way leadstream-dev was
 gcloud projects create leadstream-staging --name="LeadStream Staging"
-gcloud billing projects link leadstream-staging --billing-account=01F9E0-D63035-ED66A4
+gcloud billing projects link leadstream-staging --billing-account=<BILLING_ACCOUNT_ID>
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com `
   artifactregistry.googleapis.com firestore.googleapis.com `
   iam.googleapis.com secretmanager.googleapis.com --project=leadstream-staging
 # ... and the rest of the dev setup steps from memory ...
 
 # Then deploy:
-gcloud builds submit --project=leadstream-staging --config=cloudbuild.yaml .
+gcloud builds submit --project=leadstream-staging --config=cloudbuild.yaml `
+  --substitutions=COMMIT_SHA=$(git rev-parse --short HEAD) .
 ```
 
 `leadstream-prod` already exists (it holds the Google Ads OAuth client). Before deploying the backend there:
