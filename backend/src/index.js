@@ -21,8 +21,15 @@
 
 'use strict';
 
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const express = require('express');
 const { Firestore } = require('@google-cloud/firestore');
+const { classify, isDirect } = require('./lib/classifier');
+const { recover } = require('./lib/recovery');
+const { journeyCredits } = require('./lib/attribution');
+const { memoryStore, firestoreStore } = require('./lib/store');
 
 const app = express();
 
@@ -34,6 +41,8 @@ app.use(express.json({ limit: '64kb' }));
 const firestore = process.env.GOOGLE_CLOUD_PROJECT
   ? new Firestore({ projectId: process.env.GOOGLE_CLOUD_PROJECT })
   : null;
+
+const store = firestore ? firestoreStore(firestore) : memoryStore();
 
 // --- Middleware ---------------------------------------------------------
 
@@ -182,8 +191,277 @@ app.post('/v1/events', requireLicense, async (req, res) => {
   res.status(202).json({ ok: true, event_id: eventId });
 });
 
-// CORS preflight for the two POST routes the browser hits cross-origin.
-app.options('/v1/cookie', (req, res) => {
+// --- Standalone install (no WordPress) -----------------------------------
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SITE_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+const VISITOR_DAYS = 365;
+const DEDUP_BUCKET_SECONDS = 60;
+
+// Attribution cookies a touch can write. first_page is set once, separately.
+const TOUCH_COOKIE_KEYS = [
+  'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+  'click_id', 'click_id_type', 'referrer'
+];
+
+// Query params kept on a touch because Direct recovery reads them.
+function recoveryParams(params) {
+  const out = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (['mc_cid', 'mc_eid', '_hsenc', '_hsmi', 'srsltid'].includes(key) || key.startsWith('hsa_')) {
+      out[key] = String(value).slice(0, 256);
+    }
+  }
+  return out;
+}
+
+async function loadSite(siteKey) {
+  if (typeof siteKey !== 'string' || !SITE_KEY.test(siteKey)) return null;
+  return store.getSite(siteKey);
+}
+
+function hostWithin(host, domain) {
+  return host === domain || host.endsWith('.' + domain);
+}
+
+/** The site domain the Origin header belongs to, or null. */
+function originDomain(site, originHeader) {
+  let host;
+  try {
+    host = new URL(originHeader).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  return (site.domains || []).find((d) => hostWithin(host, d.toLowerCase())) || null;
+}
+
+function readCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const name = part.slice(0, eq).trim();
+    if (!name.startsWith('leadstream_')) continue;
+    try {
+      out[name.slice('leadstream_'.length)] = decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      // Malformed value; treat the cookie as absent.
+    }
+  }
+  return out;
+}
+
+function cookieHeader(key, value, domain, days) {
+  return `leadstream_${key}=${encodeURIComponent(value)}; Domain=.${domain}; Path=/; ` +
+    `Max-Age=${value === '' ? 0 : days * 86400}; Secure; SameSite=Lax`;
+}
+
+/**
+ * Port of Cookies::touch_updates in the plugin: once a visitor has
+ * attribution, a direct visit never replaces it (last non-direct click) and
+ * the first-click model never replaces it at all. '' clears a stale field.
+ */
+function touchCookieUpdates(data, referrer, existing, model) {
+  if (existing.utm_source && (model === 'first' || isDirect(data))) return {};
+  const merged = { ...data, referrer };
+  const out = {};
+  for (const key of TOUCH_COOKIE_KEYS) {
+    const value = String(merged[key] || '').slice(0, 1024);
+    if (value === '' && !existing[key]) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * Same idea as Touches::deterministic_touch_id in the plugin: a refresh or a
+ * second pageview from the same source inside a minute is one touch. The
+ * recovered source is part of the identity, so a Direct visit explained by a
+ * Mailchimp param and an unexplained one stay two touches.
+ */
+function touchId(visitorId, touch, createdAtMs) {
+  const bucket = Math.floor(createdAtMs / 1000 / DEDUP_BUCKET_SECONDS);
+  const signature = [
+    visitorId, touch.utm_source || '', touch.utm_medium || '', touch.utm_campaign || '',
+    touch.click_id || '', touch.click_id_type || '', touch.recovered_source || '', String(bucket)
+  ].join('|');
+  return crypto.createHash('sha256').update(signature).digest('hex');
+}
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+function secretMatches(site, presented) {
+  if (!site.secret_sha256 || !presented) return false;
+  const a = Buffer.from(sha256(presented));
+  const b = Buffer.from(String(site.secret_sha256).toLowerCase());
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Express 4 does not catch a rejected async handler; hand it to the error
+// middleware at the bottom of this file.
+const route = (handler) => (req, res, next) => handler(req, res).catch(next);
+
+function bearer(req) {
+  const match = (req.get('authorization') || '').match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : '';
+}
+
+/**
+ * The standalone script. A site installs LeadStream with one tag:
+ *   <script async src="https://relay.<site>/ls.js" data-site="<site key>"></script>
+ * Cached for an hour so a fix reaches every site the same day.
+ */
+const STANDALONE_SCRIPT = fs.readFileSync(path.join(__dirname, 'public', 'ls.js'));
+
+app.get('/ls.js', (_req, res) => {
+  res.set('Content-Type', 'application/javascript; charset=utf-8');
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.send(STANDALONE_SCRIPT);
+});
+
+/**
+ * Record a page visit from the standalone script.
+ *
+ * Body: { site_key, url, referrer }
+ *
+ * The site key is public, so the request must also come from one of the
+ * site's own domains (Origin check). Classifies the visit, recovers the real
+ * source behind Direct where it can, stores the touch, and sets the visitor
+ * and attribution cookies on the parent domain via Set-Cookie.
+ */
+app.post('/v1/collect', route(async (req, res) => {
+  const { site_key: siteKey, url, referrer } = req.body || {};
+
+  const site = await loadSite(siteKey);
+  if (!site) return res.status(401).json({ error: 'unknown_site' });
+
+  const domain = originDomain(site, req.get('origin'));
+  if (!domain) return res.status(403).json({ error: 'origin_not_allowed' });
+
+  let page;
+  try {
+    page = new URL(String(url).slice(0, 2048));
+  } catch {
+    return res.status(400).json({ error: 'invalid_url' });
+  }
+  if (!hostWithin(page.hostname.toLowerCase(), domain)) {
+    return res.status(400).json({ error: 'invalid_url' });
+  }
+
+  res.set('Access-Control-Allow-Origin', req.get('origin'));
+  res.set('Access-Control-Allow-Credentials', 'true');
+
+  const existing = readCookies(req.get('cookie'));
+  const visitorId = UUID_V4.test(existing.visitor || '') ? existing.visitor : crypto.randomUUID();
+  const setCookies = [cookieHeader('visitor', visitorId, domain, VISITOR_DAYS)];
+
+  const ref = typeof referrer === 'string' ? referrer.slice(0, 2048) : '';
+  const params = Object.fromEntries(page.searchParams);
+  const data = classify(params, ref, page.hostname);
+
+  if (Object.keys(data).length === 0) {
+    // Internal navigation: nothing to record, but keep the visitor cookie alive.
+    res.set('Set-Cookie', setCookies);
+    return res.json({ captured: false, visitor_id: visitorId });
+  }
+
+  const now = Date.now();
+  const touch = {
+    ...data,
+    visitor_id: visitorId,
+    referrer: ref,
+    page_url: page.href,
+    user_agent: (req.get('user-agent') || '').slice(0, 500),
+    params: recoveryParams(params),
+    created_at: new Date(now).toISOString(),
+  };
+
+  if (isDirect(touch)) {
+    Object.assign(touch, recover(touch, {
+      priorTouches: await store.touchesFor(siteKey, visitorId),
+      lookbackDays: site.lookback_days,
+      campaignPages: site.campaign_pages,
+    }));
+  }
+  touch.touch_id = touchId(visitorId, touch, now);
+  await store.addTouch(siteKey, touch);
+
+  const cookieDays = Math.max(1, Math.min(365, parseInt(site.cookie_days, 10) || 30));
+  const updates = touchCookieUpdates(data, ref, existing, site.attribution_model || 'last');
+  for (const [key, value] of Object.entries(updates)) {
+    setCookies.push(cookieHeader(key, value, domain, cookieDays));
+  }
+  if (!existing.first_page) {
+    setCookies.push(cookieHeader('first_page', page.href.slice(0, 1024), domain, cookieDays));
+  }
+
+  res.set('Set-Cookie', setCookies);
+  res.json({
+    captured: true,
+    visitor_id: visitorId,
+    source: touch.recovered_source || touch.utm_source,
+    medium: touch.recovered_source ? touch.recovered_medium : touch.utm_medium,
+  });
+}));
+
+const JOURNEY_FIELDS = [
+  'created_at', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+  'click_id', 'click_id_type', 'referrer', 'page_url',
+  'recovered_source', 'recovered_medium', 'recovered_campaign',
+  'recovery_confidence', 'recovery_reason', 'recovery_detail', 'credit'
+];
+
+/**
+ * Return the journey behind a form fill. Called server to server by the
+ * site's form handler, with the site's secret as the bearer token.
+ *
+ * Body: { site_key, visitor_id, email?, self_reported?, form? }
+ *
+ * Returns every touch, oldest first, each with its credit under every model.
+ * A "how did you hear about us" answer is used as the last-resort recovery
+ * for Direct touches nothing else explained.
+ */
+app.post('/v1/identify', route(async (req, res) => {
+  const { site_key: siteKey, visitor_id: visitorId, email, self_reported: selfReported, form } = req.body || {};
+
+  const site = await loadSite(siteKey);
+  if (!site || !secretMatches(site, bearer(req))) {
+    return res.status(401).json({ error: 'unauthorized' });
+  }
+  if (typeof visitorId !== 'string' || !UUID_V4.test(visitorId)) {
+    return res.status(400).json({ error: 'invalid_visitor_id' });
+  }
+
+  const said = typeof selfReported === 'string' ? selfReported.slice(0, 500) : '';
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+
+  const touches = (await store.touchesFor(siteKey, visitorId)).map((t) =>
+    isDirect(t) && !t.recovered_source ? { ...t, ...recover(t, { selfReported: said }) } : t
+  );
+  const journey = journeyCredits(touches).map((t) =>
+    Object.fromEntries(JOURNEY_FIELDS.filter((k) => t[k] != null && t[k] !== '').map((k) => [k, t[k]]))
+  );
+
+  const lead = {
+    lead_id: crypto.randomUUID(),
+    visitor_id: visitorId,
+    // Hashed: week 2 stitches visitors by email and never needs the address.
+    email_sha256: /^[^@\s]+@[^@\s]+$/.test(cleanEmail) ? sha256(cleanEmail) : null,
+    form: typeof form === 'string' ? form.slice(0, 120) : null,
+    self_reported: said || null,
+    journey,
+    created_at: new Date().toISOString(),
+  };
+  await store.saveLead(siteKey, lead);
+
+  res.json({ lead_id: lead.lead_id, visitor_id: visitorId, journey });
+}));
+
+// CORS preflight for the POST routes the browser hits cross-origin.
+app.options(['/v1/cookie', '/v1/collect'], (req, res) => {
   res.set('Access-Control-Allow-Origin', req.get('origin') || '*');
   res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.set('Access-Control-Allow-Headers', 'Authorization, X-License-Key, Content-Type');
@@ -197,7 +475,11 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'internal' });
 });
 
-const PORT = process.env.PORT || 8080;
-app.listen(PORT, () => {
-  console.log(`leadstream-backend listening on :${PORT}`);
-});
+if (require.main === module) {
+  const PORT = process.env.PORT || 8080;
+  app.listen(PORT, () => {
+    console.log(`leadstream-backend listening on :${PORT}`);
+  });
+}
+
+module.exports = { app };
