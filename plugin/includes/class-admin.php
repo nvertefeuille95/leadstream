@@ -494,12 +494,18 @@ final class Admin {
 			$style   = $credit > 0 ? 'background:#fff8e1' : '';
 			$click   = trim( ( $touch['click_id_type'] ?? '' ) . ' ' . ( $touch['click_id'] ?? '' ) );
 			$percent = $credit > 0 ? round( $credit * 100, 1 ) . '%' : '—';
+			$as      = Recovery::effective( $touch );
+			$source  = (string) ( $touch['utm_source'] ?? '' );
+			if ( ! empty( $touch['recovered_source'] ) ) {
+				/* translators: 1: recovered source, 2: recovery reason */
+				$source = sprintf( __( 'direct, recovered as %1$s (%2$s)', 'leadstream' ), $as['source'], (string) ( $touch['recovery_reason'] ?? '' ) );
+			}
 			echo '<tr style="' . esc_attr( $style ) . '">';
 			echo '<td>' . esc_html( (string) ( $i + 1 ) ) . ( $winner ? ' &#9733;' : '' ) . '</td>';
 			echo '<td>' . esc_html( (string) ( $touch['created_at'] ?? '' ) ) . '</td>';
-			echo '<td>' . esc_html( (string) ( $touch['utm_source'] ?? '' ) ) . '</td>';
-			echo '<td>' . esc_html( (string) ( $touch['utm_medium'] ?? '' ) ) . '</td>';
-			echo '<td>' . esc_html( (string) ( $touch['utm_campaign'] ?? '' ) ) . '</td>';
+			echo '<td>' . esc_html( $source ) . '</td>';
+			echo '<td>' . esc_html( (string) ( $as['medium'] ?? '' ) ) . '</td>';
+			echo '<td>' . esc_html( (string) ( $as['campaign'] ?? '' ) ) . '</td>';
 			echo '<td>' . esc_html( $click ) . '</td>';
 			echo '<td><code style="word-break:break-word">' . esc_html( substr( (string) ( $touch['page_url'] ?? '' ), 0, 120 ) ) . '</code></td>';
 			echo '<td>' . esc_html( $percent ) . '</td>';

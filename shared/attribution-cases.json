@@ -1,5 +1,5 @@
 {
-  "_readme": "One set of cases for both runtimes. classify and weights are run by the plugin (plugin/tests/phpunit/SharedCasesTest.php) and the backend (backend/test/shared-cases.test.js). recover and journey_credits are backend-only until the plugin catches up; when it does, add them to SharedCasesTest.php rather than writing new PHP cases.",
+  "_readme": "One set of cases for both runtimes. Every group is run by the plugin (plugin/tests/phpunit/SharedCasesTest.php) and the backend (backend/test/shared-cases.test.js). Add a case here rather than writing one for a single runtime. journey_fields is the field list of a journey touch, in order: JOURNEY_FIELDS in backend/src/index.js and Journey::FIELDS in the plugin.",
 
   "classify": [
     {
@@ -214,6 +214,24 @@
       "expect": { "recovered_source": "google", "recovered_medium": "organic", "recovery_confidence": "medium", "recovery_reason": "tracking_param", "recovery_detail": "srsltid" }
     },
     {
+      "name": "hubspot ads params with an unlisted network keep the network's name",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "hsa_cam": "123", "hsa_net": "Bing" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": { "recovered_source": "bing", "recovered_medium": "cpc", "recovery_confidence": "high", "recovery_reason": "tracking_param", "recovery_detail": "hsa_cam" }
+    },
+    {
+      "name": "hubspot ads params with no network",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "params": { "hsa_acc": "9" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": { "recovered_source": "hubspot_ads", "recovered_medium": "cpc", "recovery_confidence": "high", "recovery_reason": "tracking_param", "recovery_detail": "hsa_acc" }
+    },
+    {
+      "name": "a direct/direct touch that carries a click ID is not Direct",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "click_id": "g1", "params": { "mc_cid": "abc" }, "created_at": "2026-12-10T15:00:00Z" },
+      "context": {},
+      "expect": {}
+    },
+    {
       "name": "return visit takes the earlier touch's source and campaign",
       "touch": { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-10T15:00:00Z" },
       "context": {
@@ -224,6 +242,39 @@
         ]
       },
       "expect": { "recovered_source": "google", "recovered_medium": "cpc", "recovered_campaign": "brand", "recovery_confidence": "medium", "recovery_reason": "return_visit", "recovery_detail": "google/cpc 3 days earlier" }
+    },
+    {
+      "name": "return visit on the same day",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "priorTouches": [{ "utm_source": "google", "utm_medium": "organic", "created_at": "2026-12-10T09:00:00Z" }] },
+      "expect": { "recovered_source": "google", "recovered_medium": "organic", "recovery_confidence": "medium", "recovery_reason": "return_visit", "recovery_detail": "google/organic earlier today" }
+    },
+    {
+      "name": "return visit follows a recovered Direct touch back to its source",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-10T15:00:00Z" },
+      "context": {
+        "priorTouches": [
+          { "utm_source": "direct", "utm_medium": "direct", "recovered_source": "mailchimp", "recovered_medium": "email", "recovered_campaign": "fall", "recovery_reason": "tracking_param", "created_at": "2026-12-09T14:00:00Z" }
+        ]
+      },
+      "expect": { "recovered_source": "mailchimp", "recovered_medium": "email", "recovered_campaign": "fall", "recovery_confidence": "medium", "recovery_reason": "return_visit", "recovery_detail": "mailchimp/email 1 day earlier" }
+    },
+    {
+      "name": "a touch dated after the visit does not count",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "priorTouches": [{ "utm_source": "google", "utm_medium": "cpc", "created_at": "2026-12-11T15:00:00Z" }] },
+      "expect": { "recovered_source": null, "recovered_medium": null, "recovery_confidence": null, "recovery_reason": "unknown" }
+    },
+    {
+      "name": "return visit beats an in-app browser",
+      "touch": {
+        "utm_source": "direct",
+        "utm_medium": "direct",
+        "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [LinkedInApp]/9.30.1234",
+        "created_at": "2026-12-10T15:00:00Z"
+      },
+      "context": { "priorTouches": [{ "utm_source": "google", "utm_medium": "cpc", "created_at": "2026-12-08T15:00:00Z" }] },
+      "expect": { "recovered_source": "google", "recovered_medium": "cpc", "recovery_confidence": "medium", "recovery_reason": "return_visit", "recovery_detail": "google/cpc 2 days earlier" }
     },
     {
       "name": "an earlier touch outside the lookback window does not count",
@@ -274,6 +325,23 @@
       "expect": { "recovered_source": "linkedin", "recovered_medium": "social", "recovery_confidence": "medium", "recovery_reason": "in_app_browser", "recovery_detail": "linkedin app" }
     },
     {
+      "name": "tiktok in-app browser",
+      "touch": {
+        "utm_source": "direct",
+        "utm_medium": "direct",
+        "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 musical_ly_37.0.0 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/en Region/US",
+        "created_at": "2026-12-10T15:00:00Z"
+      },
+      "context": {},
+      "expect": { "recovered_source": "tiktok", "recovered_medium": "social", "recovery_confidence": "medium", "recovery_reason": "in_app_browser", "recovery_detail": "tiktok app" }
+    },
+    {
+      "name": "a page that is not on the campaign list is not recovered",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "page_url": "https://mysite.com/lp/fall-webinar/thanks/", "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "campaignPages": [{ "path": "/lp/fall-webinar", "source": "mailchimp", "medium": "email", "campaign": "fall-webinar" }] },
+      "expect": { "recovered_source": null, "recovered_medium": null, "recovery_confidence": null, "recovery_reason": "unknown" }
+    },
+    {
       "name": "campaign-only landing page, trailing slash ignored",
       "touch": { "utm_source": "direct", "utm_medium": "direct", "page_url": "https://mysite.com/lp/fall-webinar/?x=1", "created_at": "2026-12-10T15:00:00Z" },
       "context": { "campaignPages": [{ "path": "/lp/fall-webinar", "source": "mailchimp", "medium": "email", "campaign": "fall-webinar" }] },
@@ -284,6 +352,12 @@
       "touch": { "utm_source": "direct", "utm_medium": "direct", "page_url": "https://mysite.com/apply/", "created_at": "2026-12-10T15:00:00Z" },
       "context": { "selfReported": "A colleague told me about you" },
       "expect": { "recovered_source": "referral", "recovered_medium": "self_reported", "recovery_confidence": "low", "recovery_reason": "self_reported", "recovery_detail": "A colleague told me about you" }
+    },
+    {
+      "name": "a self-reported answer that names no known source stays unknown",
+      "touch": { "utm_source": "direct", "utm_medium": "direct", "page_url": "https://mysite.com/apply/", "created_at": "2026-12-10T15:00:00Z" },
+      "context": { "selfReported": "Saw your truck" },
+      "expect": { "recovered_source": null, "recovered_medium": null, "recovery_confidence": null, "recovery_reason": "unknown" }
     },
     {
       "name": "nothing to go on stays Direct, truly unknown",
@@ -300,6 +374,20 @@
   ],
 
   "journey_credits": [
+    { "name": "no touches", "touches": [], "expect": [] },
+    {
+      "name": "unrecovered Direct between two real touches takes nothing",
+      "touches": [
+        { "utm_source": "google", "utm_medium": "cpc", "click_id": "g1", "created_at": "2026-12-01T10:00:00Z" },
+        { "utm_source": "direct", "utm_medium": "direct", "recovery_reason": "unknown", "created_at": "2026-12-05T10:00:00Z" },
+        { "utm_source": "linkedin", "utm_medium": "social", "created_at": "2026-12-08T10:00:00Z" }
+      ],
+      "expect": [
+        { "last": 0, "first": 1, "linear": 0.5, "position": 0.5, "time": 0.333333 },
+        { "last": 0, "first": 0, "linear": 0, "position": 0, "time": 0 },
+        { "last": 1, "first": 0, "linear": 0.5, "position": 0.5, "time": 0.666667 }
+      ]
+    },
     {
       "name": "unrecovered Direct stays in the path and takes no credit",
       "touches": [
@@ -333,5 +421,23 @@
         { "last": 1, "first": 0, "linear": 0.5, "position": 0.5, "time": 0.666667 }
       ]
     }
+  ],
+
+  "bots": [
+    { "name": "no user agent", "user_agent": "", "expect": true },
+    { "name": "googlebot", "user_agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "expect": true },
+    { "name": "google ads conversion checker", "user_agent": "Mozilla/5.0 AppleWebKit/537.36 Chrome/158.0.8127.107 Safari/537.36 Google-Ads-Conversions", "expect": true },
+    { "name": "headless chrome", "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36", "expect": true },
+    { "name": "link preview fetcher", "user_agent": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "expect": true },
+    { "name": "desktop chrome", "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36", "expect": false },
+    { "name": "facebook in-app browser is a person", "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 19_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0.0.0;]", "expect": false },
+    { "name": "cubot is a phone brand, not a bot", "user_agent": "Mozilla/5.0 (Linux; Android 13; CUBOT NOTE 21) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36", "expect": false }
+  ],
+
+  "journey_fields": [
+    "created_at", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "click_id", "click_id_type", "referrer", "page_url",
+    "recovered_source", "recovered_medium", "recovered_campaign",
+    "recovery_confidence", "recovery_reason", "recovery_detail", "credit"
   ]
 }

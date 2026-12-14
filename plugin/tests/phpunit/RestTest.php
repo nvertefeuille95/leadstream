@@ -18,7 +18,45 @@ final class RestTest extends TestCase {
 
 	protected function tearDown(): void {
 		WP_Mock::tearDown();
+		$_COOKIE = array();
+		unset( $_SERVER['HTTP_USER_AGENT'], $GLOBALS['wpdb'] );
 		parent::tearDown();
+	}
+
+	public function test_handle_capture_stores_nothing_for_a_bot(): void {
+		$_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+		$GLOBALS['wpdb']            = new FakeWpdb();
+
+		$response = Rest::handle_capture( new RestTestCapture( 'https://example.com/', '' ) );
+
+		$this->assertSame(
+			array(
+				'captured' => false,
+				'bot'      => true,
+			),
+			$response
+		);
+		$this->assertSame( array(), $GLOBALS['wpdb']->writes );
+		$this->assertArrayNotHasKey( 'leadstream_visitor', $_COOKIE );
+	}
+
+	public function test_handle_capture_records_a_direct_visit_and_recovers_it(): void {
+		$_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+		$GLOBALS['wpdb']            = new FakeWpdb();
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_attribution_model', 'last' )->andReturn( 'last' );
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_cookie_duration', 30 )->andReturn( 30 );
+		WP_Mock::userFunction( 'is_ssl' )->andReturn( true );
+
+		// A Mailchimp link with no UTMs and no referrer: Direct to the classifier.
+		$response = Rest::handle_capture( new RestTestCapture( 'https://example.com/offer/?mc_cid=abc&x=1', '' ) );
+		$row      = $GLOBALS['wpdb']->last_row();
+
+		$this->assertTrue( $response['captured'] );
+		$this->assertSame( 'direct', $row['utm_source'] );
+		$this->assertSame( 'mailchimp', $row['recovered_source'] );
+		$this->assertSame( 'email', $row['recovered_medium'] );
+		$this->assertSame( 'tracking_param', $row['recovery_reason'] );
+		$this->assertSame( 'mc_cid', $row['recovery_detail'] );
 	}
 
 	public function test_extract_query_params_parses_utms_and_click_ids(): void {
@@ -66,6 +104,24 @@ final class RestTest extends TestCase {
 
 		$request = new RestTestRequest( array( 'X-WP-Nonce' => 'good-nonce' ) );
 		$this->assertTrue( Rest::check_capture_permission( $request ) );
+	}
+}
+
+/**
+ * Capture request stand-in: the url and referrer params.
+ */
+final class RestTestCapture {
+	private array $params;
+
+	public function __construct( string $url, string $referrer ) {
+		$this->params = array(
+			'url'      => $url,
+			'referrer' => $referrer,
+		);
+	}
+
+	public function get_param( string $name ) {
+		return $this->params[ $name ] ?? null;
 	}
 }
 

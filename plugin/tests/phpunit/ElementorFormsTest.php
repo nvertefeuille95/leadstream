@@ -31,7 +31,110 @@ final class ElementorFormsTest extends TestCase {
 	protected function tearDown(): void {
 		WP_Mock::tearDown();
 		$_COOKIE = array();
+		unset( $GLOBALS['wpdb'] );
 		parent::tearDown();
+	}
+
+	/**
+	 * A visitor with an ad click and a later unexplained Direct visit.
+	 */
+	private function visitor_with_touches(): FakeWpdb {
+		$_COOKIE['leadstream_visitor'] = '550e8400-e29b-41d4-a716-446655440000';
+		$GLOBALS['wpdb']               = new FakeWpdb();
+		$GLOBALS['wpdb']->rows         = array(
+			array(
+				'utm_source'    => 'google',
+				'utm_medium'    => 'cpc',
+				'click_id'      => 'g1',
+				'click_id_type' => 'gclid',
+				'created_at'    => '2026-12-01 10:00:00',
+			),
+			array(
+				'utm_source'      => 'direct',
+				'utm_medium'      => 'direct',
+				'recovery_reason' => 'unknown',
+				'created_at'      => '2026-12-08 10:00:00',
+			),
+		);
+		return $GLOBALS['wpdb'];
+	}
+
+	public function test_webhook_body_gets_the_journey(): void {
+		$this->visitor_with_touches();
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_elementor_auto_inject', true )->andReturn( true );
+
+		$record = new FakeRecordWithFields(
+			array(
+				'referral' => array(
+					'id'    => 'referral',
+					'title' => 'How did you hear about us?',
+					'value' => 'LinkedIn post',
+				),
+			)
+		);
+		$args   = ElementorForms::add_journey_to_webhook( array( 'body' => array( 'Name' => 'Pat' ) ), $record );
+
+		$this->assertSame( 'Pat', $args['body']['Name'] );
+		$journey = $args['body']['leadstream_journey'];
+		$this->assertCount( 2, $journey );
+		$this->assertSame( 'google', $journey[0]['utm_source'] );
+		$this->assertSame( 'linkedin', $journey[1]['recovered_source'] );
+		$this->assertSame( array( 'last', 'first', 'linear', 'position', 'time' ), array_keys( $journey[1]['credit'] ) );
+	}
+
+	public function test_webhook_untouched_when_setting_off_no_visitor_or_odd_body(): void {
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_elementor_auto_inject', true )->andReturn( false, true );
+		$args = array( 'body' => array( 'Name' => 'Pat' ) );
+
+		// Setting off.
+		$this->visitor_with_touches();
+		$this->assertSame( $args, ElementorForms::add_journey_to_webhook( $args, null ) );
+		// Setting on, no visitor cookie.
+		$_COOKIE = array();
+		$this->assertSame( $args, ElementorForms::add_journey_to_webhook( $args, null ) );
+		// A body some other code already turned into a string.
+		$this->assertSame( array( 'body' => 'raw' ), ElementorForms::add_journey_to_webhook( array( 'body' => 'raw' ), null ) );
+	}
+
+	public function test_record_submission_stores_the_journey_with_the_event(): void {
+		$wpdb = $this->visitor_with_touches();
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_gads_enabled', false )->andReturn( false );
+
+		ElementorForms::record_submission( new FakeRecordWithFields( array() ) );
+
+		$event   = $wpdb->inserts[0]['data'];
+		$journey = json_decode( $event['journey'], true );
+		$this->assertSame( 'elementor', $event['form_source'] );
+		$this->assertCount( 2, $journey );
+		// The unexplained Direct visit is in the path and takes no credit.
+		$this->assertSame( 'direct', $journey[1]['utm_source'] );
+		$this->assertSame( 0, $journey[1]['credit']['last'] );
+		$this->assertSame( 1, $journey[0]['credit']['last'] );
+	}
+
+	public function test_self_reported_reads_field_by_id_or_label(): void {
+		$by_id = new FakeRecordWithFields(
+			array(
+				'self_reported' => array(
+					'id'    => 'self_reported',
+					'title' => 'Source',
+					'value' => ' Podcast ',
+				),
+			)
+		);
+		$none  = new FakeRecordWithFields(
+			array(
+				'message' => array(
+					'id'    => 'message',
+					'title' => 'Message',
+					'value' => 'Hello',
+				),
+			)
+		);
+
+		$this->assertSame( 'Podcast', ElementorForms::self_reported( $by_id ) );
+		$this->assertSame( '', ElementorForms::self_reported( $none ) );
+		$this->assertSame( '', ElementorForms::self_reported( null ) );
 	}
 
 	public function test_is_active_false_when_elementor_pro_not_defined(): void {

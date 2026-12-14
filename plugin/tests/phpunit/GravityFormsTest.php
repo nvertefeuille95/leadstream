@@ -20,8 +20,148 @@ final class GravityFormsTest extends TestCase {
 		WP_Mock::tearDown();
 		$_COOKIE = array();
 		$_POST   = array();
-		unset( $_SERVER['REQUEST_METHOD'] );
+		unset( $_SERVER['REQUEST_METHOD'], $GLOBALS['wpdb'] );
 		parent::tearDown();
+	}
+
+	/**
+	 * A visitor with an ad click and a later unexplained Direct visit.
+	 */
+	private function visitor_with_touches(): FakeWpdb {
+		$_COOKIE['leadstream_visitor'] = '550e8400-e29b-41d4-a716-446655440000';
+		$GLOBALS['wpdb']               = new FakeWpdb();
+		$GLOBALS['wpdb']->rows         = array(
+			array(
+				'utm_source'    => 'google',
+				'utm_medium'    => 'cpc',
+				'click_id'      => 'g1',
+				'click_id_type' => 'gclid',
+				'created_at'    => '2026-12-01 10:00:00',
+			),
+			array(
+				'utm_source'      => 'direct',
+				'utm_medium'      => 'direct',
+				'recovery_reason' => 'unknown',
+				'created_at'      => '2026-12-08 10:00:00',
+			),
+		);
+		return $GLOBALS['wpdb'];
+	}
+
+	public function test_attach_meta_saves_the_journey_on_the_entry_and_the_event(): void {
+		$wpdb = $this->visitor_with_touches();
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_gads_enabled', false )->andReturn( false );
+
+		$saved = array();
+		WP_Mock::userFunction( 'gform_update_meta' )->andReturnUsing(
+			static function ( $entry_id, $key, $value ) use ( &$saved ) {
+				$saved[ $entry_id . ':' . $key ] = $value;
+			}
+		);
+
+		$form  = array(
+			'fields' => array(
+				array(
+					'id'    => 5,
+					'label' => 'How did you hear about us?',
+				),
+			),
+		);
+		$entry = array(
+			'id'      => 42,
+			'form_id' => 3,
+			'5'       => 'A friend',
+		);
+		GravityForms::attach_meta( $entry, $form );
+
+		$journey = json_decode( $saved['42:leadstream_journey'], true );
+		$this->assertCount( 2, $journey );
+		$this->assertSame( 'google', $journey[0]['utm_source'] );
+		$this->assertSame( 0, $journey[0]['credit']['last'] );
+		// The form's answer explains the Direct visit, so it takes credit.
+		$this->assertSame( 'referral', $journey[1]['recovered_source'] );
+		$this->assertSame( 'self_reported', $journey[1]['recovery_reason'] );
+		$this->assertSame( 1, $journey[1]['credit']['last'] );
+
+		$event = $wpdb->inserts[0]['data'];
+		$this->assertSame( 'gravity', $event['form_source'] );
+		$this->assertSame( $saved['42:leadstream_journey'], $event['journey'] );
+	}
+
+	public function test_attach_meta_without_a_visitor_saves_no_journey(): void {
+		$GLOBALS['wpdb'] = new FakeWpdb();
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_gads_enabled', false )->andReturn( false );
+		WP_Mock::userFunction( 'gform_update_meta' )->never();
+
+		GravityForms::attach_meta(
+			array(
+				'id'      => 42,
+				'form_id' => 3,
+			)
+		);
+
+		$this->assertArrayNotHasKey( 'journey', $GLOBALS['wpdb']->inserts[0]['data'] );
+	}
+
+	public function test_self_reported_reads_named_or_labelled_field(): void {
+		$named        = new \stdClass();
+		$named->id    = 9;
+		$named->label = 'Source';
+		$named->inputName = 'ls_self_reported'; // phpcs:ignore
+
+		$this->assertSame( 'Podcast', GravityForms::self_reported( array( '9' => ' Podcast ' ), array( 'fields' => array( $named ) ) ) );
+		$this->assertSame( '', GravityForms::self_reported( array( '9' => '' ), array( 'fields' => array( $named ) ) ) );
+		$this->assertSame( '', GravityForms::self_reported( array( '2' => 'x' ), array( 'fields' => array( array( 'id' => 2, 'label' => 'Message' ) ) ) ) );
+		$this->assertSame( '', GravityForms::self_reported( array(), null ) );
+	}
+
+	public function test_webhook_gets_the_journey_saved_on_the_entry(): void {
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_gf_auto_inject', true )->andReturn( true );
+		WP_Mock::userFunction( 'gform_get_meta' )
+			->with( 42, 'leadstream_journey' )
+			->andReturn( '[{"utm_source":"google","utm_medium":"cpc","credit":{"last":1,"first":1,"linear":1,"position":1,"time":1}}]' );
+
+		// No visitor cookie here: webhook feeds can run in a background request.
+		$data = GravityForms::add_journey_to_webhook( array( '1' => 'Pat' ), array(), array( 'id' => 42 ), array() );
+
+		$this->assertSame( 'Pat', $data['1'] );
+		$this->assertSame( 'google', $data['leadstream_journey'][0]['utm_source'] );
+		$this->assertSame( 1, $data['leadstream_journey'][0]['credit']['last'] );
+	}
+
+	public function test_webhook_builds_the_journey_when_the_entry_has_none_yet(): void {
+		$this->visitor_with_touches();
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_gf_auto_inject', true )->andReturn( true );
+		WP_Mock::userFunction( 'gform_get_meta' )->andReturn( false );
+
+		$data = GravityForms::add_journey_to_webhook( array(), array(), array( 'id' => 42 ), array() );
+
+		$this->assertCount( 2, $data['leadstream_journey'] );
+		$this->assertSame( array( 'last' => 1, 'first' => 1, 'linear' => 1, 'position' => 1, 'time' => 1 ), $data['leadstream_journey'][0]['credit'] );
+	}
+
+	public function test_webhook_untouched_when_setting_off_or_no_journey(): void {
+		WP_Mock::userFunction( 'get_option' )->with( 'leadstream_gf_auto_inject', true )->andReturn( false, true );
+		WP_Mock::userFunction( 'gform_get_meta' )->andReturn( false );
+
+		$this->assertSame( array( 'a' => 'b' ), GravityForms::add_journey_to_webhook( array( 'a' => 'b' ), array(), array( 'id' => 42 ), array() ) );
+		$this->assertSame( array( 'a' => 'b' ), GravityForms::add_journey_to_webhook( array( 'a' => 'b' ), array(), array( 'id' => 42 ), array() ) );
+		$this->assertSame( 'raw body', GravityForms::add_journey_to_webhook( 'raw body', array(), array( 'id' => 42 ), array() ) );
+	}
+
+	public function test_sidebar_meta_lists_the_journey(): void {
+		WP_Mock::userFunction( 'gform_get_meta' )
+			->with( 42, 'leadstream_journey' )
+			->andReturn( '[{"created_at":"2026-12-01T10:00:00Z","utm_source":"direct","utm_medium":"direct","recovered_source":"mailchimp","recovered_medium":"email","recovery_confidence":"high","recovery_reason":"tracking_param","credit":{"last":1,"first":1,"linear":1,"position":1,"time":1}}]' );
+		WP_Mock::userFunction( 'gform_get_meta' )->andReturn( '' );
+
+		ob_start();
+		GravityForms::render_entry_sidebar_meta( array(), array( 'id' => 42 ) );
+		$output = ob_get_clean();
+
+		$this->assertStringContainsString( 'Journey', $output );
+		$this->assertStringContainsString( 'direct, recovered as mailchimp / email (email or ad link, high confidence)', $output );
+		$this->assertStringContainsString( 'last 100%', $output );
 	}
 
 	public function test_is_active_false_when_gravity_not_loaded(): void {

@@ -8,6 +8,8 @@ const cases = require(path.join(__dirname, '..', '..', 'shared', 'attribution-ca
 const { classify } = require('../src/lib/classifier');
 const { weights, journeyCredits, round6 } = require('../src/lib/attribution');
 const { recover } = require('../src/lib/recovery');
+const { isBot } = require('../src/lib/bots');
+const { JOURNEY_FIELDS } = require('../src/index');
 
 for (const c of cases.classify) {
   test(`classify: ${c.name}`, () => {
@@ -32,3 +34,13 @@ for (const c of cases.journey_credits) {
     assert.deepEqual(journeyCredits(c.touches).map((t) => t.credit), c.expect);
   });
 }
+
+for (const c of cases.bots) {
+  test(`bot: ${c.name}`, () => {
+    assert.equal(isBot(c.user_agent), c.expect);
+  });
+}
+
+test('journey fields', () => {
+  assert.deepEqual(JOURNEY_FIELDS, cases.journey_fields);
+});

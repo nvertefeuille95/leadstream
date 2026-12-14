@@ -5,6 +5,12 @@
  * touch that sums to 1.0. The journey detail UI uses this to highlight
  * which touch(es) "win" the conversion.
  *
+ * The Direct credit rule sits on top of every model: a Direct touch with no
+ * recovered source stays in the journey but takes no credit, unless the
+ * journey has nothing else. backend/src/lib/attribution.js is a port of this
+ * file; both must pass the cases in shared/attribution-cases.json, so change
+ * them together.
+ *
  * @package LeadStream
  */
 
@@ -20,6 +26,14 @@ final class Attribution {
 	public const MODEL_POSITION = 'position';
 	public const MODEL_TIME     = 'time';
 
+	public const MODELS = array(
+		self::MODEL_LAST,
+		self::MODEL_FIRST,
+		self::MODEL_LINEAR,
+		self::MODEL_POSITION,
+		self::MODEL_TIME,
+	);
+
 	/**
 	 * Position-based weights. First and last touch each get 40%, middle
 	 * touches share the remaining 20%.
@@ -34,17 +48,81 @@ final class Attribution {
 	private const TIME_DECAY_HALF_LIFE_SECONDS = 604800;
 
 	public static function apply( array $touches, string $model = self::MODEL_LAST ): array {
-		$count = count( $touches );
-		if ( 0 === $count ) {
+		$touches = array_values( $touches );
+		if ( empty( $touches ) ) {
 			return array();
 		}
 
-		$weights = self::weights( $count, $touches, $model );
+		$pool    = self::credit_pool( $touches );
+		$weights = self::weights( count( $pool ), self::pick( $touches, $pool ), $model );
 
 		foreach ( $touches as $i => $touch ) {
-			$touches[ $i ]['credit'] = isset( $weights[ $i ] ) ? round( $weights[ $i ], 6 ) : 0.0;
+			$touches[ $i ]['credit'] = 0.0;
+		}
+		foreach ( $pool as $n => $i ) {
+			$touches[ $i ]['credit'] = round( $weights[ $n ], 6 );
 		}
 		return $touches;
+	}
+
+	/**
+	 * The touches with a 'credit' array holding each model's share, e.g.
+	 * last 1, first 0, linear 0.5, position 0.5, time 0.61.
+	 *
+	 * @param array $touches Touches, oldest first.
+	 */
+	public static function journey_credits( array $touches ): array {
+		$touches = array_values( $touches );
+		$pool    = self::credit_pool( $touches );
+		$picked  = self::pick( $touches, $pool );
+
+		foreach ( $touches as $i => $touch ) {
+			$touches[ $i ]['credit'] = array_fill_keys( self::MODELS, 0 );
+		}
+		foreach ( self::MODELS as $model ) {
+			$weights = self::weights( count( $pool ), $picked, $model );
+			foreach ( $pool as $n => $i ) {
+				$share = round( $weights[ $n ], 6 );
+				// Whole shares as integers, so the JSON reads 1 and not 1.0.
+				$touches[ $i ]['credit'][ $model ] = (float) (int) $share === $share ? (int) $share : $share;
+			}
+		}
+		return $touches;
+	}
+
+	/**
+	 * Whether a touch can take credit. A Direct touch nothing explained
+	 * cannot, unless it is all there is (see credit_pool).
+	 *
+	 * @param array $touch Touch row.
+	 */
+	public static function takes_credit( array $touch ): bool {
+		return ! ( Classifier::is_direct( $touch ) && empty( $touch['recovered_source'] ) );
+	}
+
+	/**
+	 * Indexes of the touches that share the credit: every touch that takes
+	 * credit, or all of them when none does.
+	 *
+	 * @param array $touches Touches as a list, oldest first.
+	 * @return int[]
+	 */
+	private static function credit_pool( array $touches ): array {
+		$pool = array();
+		foreach ( $touches as $i => $touch ) {
+			if ( self::takes_credit( (array) $touch ) ) {
+				$pool[] = $i;
+			}
+		}
+		return empty( $pool ) ? array_keys( $touches ) : $pool;
+	}
+
+	private static function pick( array $touches, array $indexes ): array {
+		$out = array();
+		foreach ( $indexes as $i ) {
+			$out[] = $touches[ $i ];
+		}
+		return $out;
 	}
 
 	public static function weights( int $count, array $touches, string $model ): array {
@@ -123,11 +201,18 @@ final class Attribution {
 		);
 	}
 
-	private static function timestamp_of( array $touch ): int {
-		if ( ! isset( $touch['created_at'] ) ) {
+	/**
+	 * Unix time of a touch, 0 when it has none. Accepts MySQL 'Y-m-d H:i:s'
+	 * (UTC, as the touches table stores it) or ISO 8601.
+	 *
+	 * @param array $touch Touch row.
+	 */
+	public static function timestamp_of( array $touch ): int {
+		if ( empty( $touch['created_at'] ) ) {
 			return 0;
 		}
-		$ts = strtotime( (string) $touch['created_at'] . ' UTC' );
+		$text = (string) $touch['created_at'];
+		$ts   = strtotime( false !== strpos( $text, 'T' ) ? $text : $text . ' UTC' );
 		return false === $ts ? 0 : (int) $ts;
 	}
 }

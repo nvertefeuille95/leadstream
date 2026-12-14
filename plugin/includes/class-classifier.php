@@ -380,6 +380,18 @@ final class Classifier {
 		return $out;
 	}
 
+	/**
+	 * A touch the classifier had nothing to work with: no UTM, no click ID,
+	 * no referrer.
+	 *
+	 * @param array $touch Classified data or a touch row.
+	 */
+	public static function is_direct( array $touch ): bool {
+		return 'direct' === ( $touch['utm_source'] ?? '' )
+			&& 'direct' === ( $touch['utm_medium'] ?? '' )
+			&& empty( $touch['click_id'] );
+	}
+
 	private static function string_value( array $params, string $key ): string {
 		return isset( $params[ $key ] ) && is_string( $params[ $key ] ) ? $params[ $key ] : '';
 	}
