@@ -10,7 +10,8 @@
 #
 # Variables substituted by Cloud Build:
 #   $PROJECT_ID  - the GCP project (leadstream-dev / -staging / -prod)
-#   $COMMIT_SHA  - git commit SHA when triggered from a repo, else 'latest'
+#   $COMMIT_SHA  - git commit SHA when triggered from a repo. Empty on a manual
+#                  submit, so pass --substitutions=COMMIT_SHA=<tag> there.
 
 substitutions:
   _REGION: us-central1
