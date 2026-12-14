@@ -33,6 +33,8 @@ The source logic lives in `src/lib/` (`classifier.js`, `recovery.js`, `attributi
 
 The script (`src/public/ls.js`, built from the plugin's `capture.js`) holds no source logic. It posts the page URL and referrer to `/v1/collect` on whatever host served it, then fills hidden form fields from the cookies the backend set. It only ever writes to hidden inputs. It also adds the attribution fields to POST forms that lack them (not to GET forms or forms with a password field); `data-inject="off"` turns that off. `data-debug` logs to the console.
 
+Bot visits are not stored. `/v1/collect` answers `{ "captured": false, "bot": true }` and sets no cookies when the User-Agent names a crawler or testing tool (`src/lib/bots.js`), and the script does not call the backend at all in a browser driven by automation (`navigator.webdriver`). A bot that copies a normal browser's User-Agent still gets through.
+
 For a site's own form code: `window.leadstream.ready` (a Promise) and `window.leadstream.visitorId()`. A server-side form handler on the same domain does not need either; it can read the `leadstream_visitor` cookie from the request and send it to `/v1/identify`.
 
 Two ways to serve it:
