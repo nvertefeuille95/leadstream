@@ -13,10 +13,51 @@ This service runs on a CNAMEd subdomain of each beta site (e.g. `relay.timberbro
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/health` | none | Liveness probe (`/healthz` is intercepted by Cloud Run's GFE, hence `/health`) |
+| GET | `/ls.js` | none | Standalone install: the one-tag script (`src/public/ls.js`), cached for an hour |
 | POST | `/v1/cookie` | License key + Origin check | Issues `Set-Cookie` for the parent domain |
 | POST | `/v1/events` | License key | Ingests attribution events into Firestore |
+| POST | `/v1/collect` | Site key + Origin check | Standalone install: records a page visit as a touch, recovers the source behind Direct, sets the visitor and attribution cookies |
+| POST | `/v1/identify` | Site key + site secret (bearer) | Standalone install: returns a visitor's full journey with each model's credit, for the site's form handler |
 
 Auth is currently a stub: any non-empty `Authorization: Bearer <key>` or `X-License-Key` header is accepted. Real Freemius integration lands in plugin v0.13.x.
+
+## Installing without WordPress
+
+The source logic lives in `src/lib/` (`classifier.js`, `recovery.js`, `attribution.js`). The classifier and the models are ports of the plugin's PHP; both runtimes must pass `shared/attribution-cases.json` (`npm test` here, `SharedCasesTest.php` in the plugin). Change the two together.
+
+### The tag
+
+```html
+<script async src="https://relay.example.com/ls.js" data-site="SITE_KEY"></script>
+```
+
+The script (`src/public/ls.js`, built from the plugin's `capture.js`) holds no source logic. It posts the page URL and referrer to `/v1/collect` on whatever host served it, then fills hidden form fields from the cookies the backend set. It only ever writes to hidden inputs. It also adds the attribution fields to POST forms that lack them (not to GET forms or forms with a password field); `data-inject="off"` turns that off. `data-debug` logs to the console.
+
+For a site's own form code: `window.leadstream.ready` (a Promise) and `window.leadstream.visitorId()`. A server-side form handler on the same domain does not need either; it can read the `leadstream_visitor` cookie from the request and send it to `/v1/identify`.
+
+Two ways to serve it:
+
+- **Relay subdomain** (`relay.<site>`, CNAME to this service). Simple, but Safari's CNAME cloaking defense caps cookies at 7 days when they are set by a subdomain whose CNAME points at a third party (here `ghs.googlehosted.com`) and differs from the page's own. See https://webkit.org/blog/11338/cname-cloaking-and-web-privacy/.
+- **Same-origin rewrite** (the site proxies a path such as `/ls/*` to this service, tag src `/ls/ls.js`). Cookies are then set by the site's own host and keep their full lifetime. Prefer this where the site can do it.
+
+`npm run demo` starts a local test page for both modes (see `dev/demo.js`).
+
+### Site config
+
+A site is one Firestore doc, `sites/{site_key}`:
+
+| Field | Purpose |
+|---|---|
+| `domains` | Registrable domains the site runs on, e.g. `["timberbrookmarketing.com"]`. `/v1/collect` only accepts requests whose Origin is one of these or a subdomain. |
+| `secret_sha256` | SHA-256 hex of the site secret. The site's server sends the secret itself as the bearer token to `/v1/identify`. Never put the secret in the browser. |
+| `lookback_days` | Optional, default 30. How far back an earlier touch can explain a Direct visit. |
+| `campaign_pages` | Optional. `[{ path, source, medium, campaign }]` for landing pages that only live in an email or an ad. |
+| `attribution_model` | Optional, `last` (default) or `first`. Decides whether a new touch replaces the attribution cookies. |
+| `cookie_days` | Optional, default 30. Lifetime of the attribution cookies. The visitor cookie always lasts 365 days. |
+
+The site key is public (it ships in the script tag). The secret is not.
+
+Touches are stored in `sites/{site_key}/touches`, identified form fills in `sites/{site_key}/leads` (the email is stored only as a SHA-256 hash).
 
 ## Local dev
 
@@ -26,7 +67,9 @@ npm install
 npm run dev
 ```
 
-Service runs on `http://localhost:8080` with `console.log` instead of Firestore writes (no credentials required for local dev).
+Service runs on `http://localhost:8080` with `console.log` instead of Firestore writes (no credentials required for local dev). Touches and leads are kept in memory, and site config comes from the `LEADSTREAM_SITES` env var (JSON keyed by site key, same fields as the Firestore doc).
+
+`npm test` runs the shared cases and the route tests.
 
 ## Deploy to leadstream-dev
 

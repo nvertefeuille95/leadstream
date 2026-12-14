@@ -1,0 +1,182 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+
+const SITE = 'site_test_0001';
+const SECRET = 'test-secret-not-real';
+const ORIGIN = 'https://www.mysite.com';
+
+// No GOOGLE_CLOUD_PROJECT, so the service uses the in-memory store.
+delete process.env.GOOGLE_CLOUD_PROJECT;
+process.env.LEADSTREAM_SITES = JSON.stringify({
+  [SITE]: {
+    domains: ['mysite.com'],
+    secret_sha256: crypto.createHash('sha256').update(SECRET).digest('hex'),
+  },
+});
+
+const { app } = require('../src/index');
+
+let server;
+let base;
+
+test.before(async () => {
+  server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+test.after(() => server.close());
+
+function collect(body, { origin = ORIGIN, cookie, userAgent } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (origin) headers.Origin = origin;
+  if (cookie) headers.Cookie = cookie;
+  if (userAgent) headers['User-Agent'] = userAgent;
+  return fetch(base + '/v1/collect', { method: 'POST', headers, body: JSON.stringify({ site_key: SITE, ...body }) });
+}
+
+function identify(body, secret = SECRET) {
+  return fetch(base + '/v1/identify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret },
+    body: JSON.stringify({ site_key: SITE, ...body }),
+  });
+}
+
+function setCookies(res) {
+  return Object.fromEntries(res.headers.getSetCookie().map((c) => {
+    const [pair] = c.split(';');
+    const eq = pair.indexOf('=');
+    return [pair.slice(0, eq), { value: decodeURIComponent(pair.slice(eq + 1)), raw: c }];
+  }));
+}
+
+test('collect rejects an unknown site key', async () => {
+  const res = await collect({ site_key: 'site_nope_0001', url: 'https://www.mysite.com/' });
+  assert.equal(res.status, 401);
+});
+
+test('collect rejects a request from another origin', async () => {
+  const res = await collect({ url: 'https://www.mysite.com/' }, { origin: 'https://evil.example' });
+  assert.equal(res.status, 403);
+});
+
+test('collect rejects a page URL on another domain', async () => {
+  const res = await collect({ url: 'https://evil.example/' });
+  assert.equal(res.status, 400);
+});
+
+test('internal navigation records nothing but still sets the visitor cookie', async () => {
+  const res = await collect({ url: 'https://www.mysite.com/services/', referrer: 'https://www.mysite.com/' });
+  const body = await res.json();
+  assert.equal(body.captured, false);
+  assert.match(setCookies(res).leadstream_visitor.raw, /Domain=\.mysite\.com; Path=\/; Max-Age=31536000; Secure; SameSite=Lax/);
+});
+
+test('ad click, then a direct return visit, then a form fill', async () => {
+  // 1. Google Ads click.
+  const first = await collect({ url: 'https://www.mysite.com/lp/?gclid=g-123&utm_campaign=brand', referrer: 'https://www.google.com/' });
+  const firstBody = await first.json();
+  const firstCookies = setCookies(first);
+  assert.equal(firstBody.captured, true);
+  assert.equal(firstBody.source, 'google');
+  assert.equal(firstCookies.leadstream_utm_source.value, 'google');
+  assert.equal(firstCookies.leadstream_click_id.value, 'g-123');
+  assert.equal(firstCookies.leadstream_first_page.value, 'https://www.mysite.com/lp/?gclid=g-123&utm_campaign=brand');
+  assert.equal(firstCookies.leadstream_visitor.value, firstBody.visitor_id);
+
+  // 2. Same visitor comes back by typing the address.
+  const cookie = Object.entries(firstCookies).map(([name, c]) => `${name}=${encodeURIComponent(c.value)}`).join('; ');
+  const second = await collect({ url: 'https://www.mysite.com/apply/', referrer: '' }, { cookie });
+  const secondBody = await second.json();
+  const secondCookies = setCookies(second);
+  assert.equal(secondBody.visitor_id, firstBody.visitor_id);
+  assert.equal(secondBody.source, 'google', 'direct return visit is recovered to the earlier source');
+  assert.equal(secondCookies.leadstream_utm_source, undefined, 'a direct visit never replaces the attribution cookies');
+
+  // 3. The site's form handler asks for the journey.
+  const res = await identify({ visitor_id: firstBody.visitor_id, email: 'Pat@Example.com', form: 'Application' });
+  const { journey, lead_id: leadId } = await res.json();
+  assert.equal(res.status, 200);
+  assert.match(leadId, /^[0-9a-f-]{36}$/);
+  assert.equal(journey.length, 2);
+
+  assert.equal(journey[0].utm_source, 'google');
+  assert.equal(journey[0].utm_campaign, 'brand');
+  assert.equal(journey[0].click_id, 'g-123');
+  assert.deepEqual(journey[0].credit, { last: 0, first: 1, linear: 0.5, position: 0.5, time: 0.5 });
+
+  assert.equal(journey[1].utm_source, 'direct', 'the raw source is kept');
+  assert.equal(journey[1].recovered_source, 'google');
+  assert.equal(journey[1].recovered_campaign, 'brand');
+  assert.equal(journey[1].recovery_reason, 'return_visit');
+  assert.equal(journey[1].recovery_confidence, 'medium');
+  assert.equal(journey[1].user_agent, undefined, 'internal fields are not returned');
+});
+
+test('direct-only visitor: unknown until the form says how they heard', async () => {
+  const visit = await collect({ url: 'https://www.mysite.com/', referrer: '' });
+  const { visitor_id: visitorId, source } = await visit.json();
+  assert.equal(source, 'direct');
+
+  const plain = await (await identify({ visitor_id: visitorId })).json();
+  assert.equal(plain.journey[0].recovery_reason, 'unknown');
+  assert.equal(plain.journey[0].credit.last, 1, 'Direct takes the credit when it is all there is');
+
+  const told = await (await identify({ visitor_id: visitorId, self_reported: 'Saw you on LinkedIn' })).json();
+  assert.equal(told.journey[0].recovered_source, 'linkedin');
+  assert.equal(told.journey[0].recovery_reason, 'self_reported');
+  assert.equal(told.journey[0].recovery_confidence, 'low');
+});
+
+test('same visit twice in a minute is one touch; a differently explained Direct visit is its own', async () => {
+  const first = await collect({ url: 'https://www.mysite.com/', referrer: '' });
+  const { visitor_id: visitorId } = await first.json();
+  const cookie = 'leadstream_visitor=' + visitorId;
+
+  await collect({ url: 'https://www.mysite.com/', referrer: '' }, { cookie });
+  await collect({ url: 'https://www.mysite.com/?mc_cid=abc', referrer: '' }, { cookie });
+
+  const { journey } = await (await identify({ visitor_id: visitorId })).json();
+  assert.deepEqual(
+    journey.map((t) => [t.recovered_source || null, t.recovery_reason]),
+    [[null, 'unknown'], ['mailchimp', 'tracking_param']]
+  );
+});
+
+test('in-app browser visit is recovered at collect time', async () => {
+  const res = await collect(
+    { url: 'https://www.mysite.com/', referrer: '' },
+    { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [LinkedInApp]/9.30' }
+  );
+  assert.equal((await res.json()).source, 'linkedin');
+});
+
+test('identify needs the site secret', async () => {
+  const res = await identify({ visitor_id: crypto.randomUUID() }, 'wrong-secret');
+  assert.equal(res.status, 401);
+});
+
+test('identify rejects a malformed visitor ID', async () => {
+  const res = await identify({ visitor_id: 'abc' });
+  assert.equal(res.status, 400);
+});
+
+test('the standalone script is served as cacheable JavaScript that parses', async () => {
+  const res = await fetch(base + '/ls.js');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^application\/javascript/);
+  assert.equal(res.headers.get('cache-control'), 'public, max-age=3600');
+  const source = await res.text();
+  assert.doesNotThrow(() => new (require('node:vm').Script)(source));
+});
+
+test('preflight for collect allows credentials from the calling origin', async () => {
+  const res = await fetch(base + '/v1/collect', { method: 'OPTIONS', headers: { Origin: ORIGIN } });
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.equal(res.headers.get('access-control-allow-credentials'), 'true');
+});
