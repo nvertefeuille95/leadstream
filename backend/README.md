@@ -61,6 +61,10 @@ The site key is public (it ships in the script tag). The secret is not.
 
 Touches are stored in `sites/{site_key}/touches`, identified form fills in `sites/{site_key}/leads` (the email is stored only as a SHA-256 hash).
 
+### One person, several devices
+
+When `/v1/identify` is given an email, it looks up every visitor ID that the same email has filled a form from on this site (matched on the hash) and returns their touches as one journey. A Direct visit on one device can then be recovered as a return visit from a source seen on another. The response and the lead carry `visitor_ids`: every visitor ID in the journey, the current one first. Up to 10 visitor IDs are joined per email. A device that has never submitted a form with that email is not linked.
+
 ### BigQuery
 
 For reports, `/v1/identify` also writes each form fill's journey to BigQuery: one row per touch in `<dataset>.journey_touches`, carrying the lead, the raw and recovered source, and the touch's credit under each model (`credit_first`, `credit_last`, `credit_linear`, `credit_position`, `credit_time`). Summing a credit column by source gives leads by source under that model.
