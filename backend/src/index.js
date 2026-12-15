@@ -28,12 +28,13 @@ const express = require('express');
 const { Firestore } = require('@google-cloud/firestore');
 const { BigQuery } = require('@google-cloud/bigquery');
 const { classify, isDirect } = require('./lib/classifier');
-const { recover } = require('./lib/recovery');
+const { recover, DEFAULT_LOOKBACK_DAYS } = require('./lib/recovery');
 const { journeyCredits } = require('./lib/attribution');
 const { memoryStore, firestoreStore } = require('./lib/store');
 const { isBot } = require('./lib/bots');
 const { TABLE, bigqueryWarehouse } = require('./lib/warehouse');
 const { uploadFor, googleSender, drain } = require('./lib/conversions');
+const mailchimp = require('./lib/mailchimp');
 
 const app = express();
 
@@ -447,6 +448,10 @@ const JOURNEY_FIELDS = [
  * from is one person, so their touches join this journey. A Direct visit on
  * one device can then be recovered as a return visit from a source seen on
  * another.
+ *
+ * Mailchimp link (sites with `mailchimp` config, see lib/mailchimp.js): a
+ * visitor whose touch carries this address's mc_eid joins too, and campaign
+ * clicks the cookie never saw are added to the journey.
  */
 app.post('/v1/identify', route(async (req, res) => {
   const { site_key: siteKey, visitor_id: visitorId, email, self_reported: selfReported, form } = req.body || {};
@@ -464,11 +469,28 @@ app.post('/v1/identify', route(async (req, res) => {
 
   const emailSha256 = /^[^@\s]+@[^@\s]+$/.test(cleanEmail) ? sha256(cleanEmail) : null;
 
-  const linked = emailSha256 ? await store.visitorsForEmail(siteKey, emailSha256) : [];
-  const visitorIds = [...new Set([visitorId, ...linked])].slice(0, MAX_STITCHED_VISITORS);
-  const stored = (await Promise.all(visitorIds.map((id) => store.touchesFor(siteKey, id))))
+  const mcConfig = emailSha256 ? mailchimp.configFor(siteKey, site) : null;
+  // app.locals.mailchimpLookup lets tests stand in for Mailchimp.
+  const mcLookup = app.locals.mailchimpLookup || mailchimp.lookup;
+  const [linked, known] = await Promise.all([
+    emailSha256 ? store.visitorsForEmail(siteKey, emailSha256) : [],
+    mcConfig ? mcLookup(mcConfig, cleanEmail) : null,
+  ]);
+  const viaEmailLink = known && known.unique_email_id
+    ? await store.visitorsForMcEid(siteKey, known.unique_email_id)
+    : [];
+  const visitorIds = [...new Set([visitorId, ...linked, ...viaEmailLink])].slice(0, MAX_STITCHED_VISITORS);
+  const seen = (await Promise.all(visitorIds.map((id) => store.touchesFor(siteKey, id))))
     .flat()
     .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  const merged = known
+    ? mailchimp.mergeEmailClicks(seen, known.clicks, {
+      domains: site.domains,
+      lookbackDays: site.lookback_days || DEFAULT_LOOKBACK_DAYS,
+      now: Date.now(),
+    })
+    : { touches: seen, added: 0, recovered: 0 };
+  const stored = merged.touches;
 
   // Earlier touches are passed as stored, not as recovered here, so a
   // self-reported answer never turns into a "return visit" for later touches.
@@ -493,6 +515,15 @@ app.post('/v1/identify', route(async (req, res) => {
     journey,
     created_at: new Date().toISOString(),
   };
+  if (known) {
+    // What the Mailchimp link changed, for reading a journey back later.
+    lead.mailchimp = {
+      member: known.member,
+      visitors_linked: visitorIds.filter((id) => id !== visitorId && !linked.includes(id)).length,
+      clicks_added: merged.added,
+      directs_recovered: merged.recovered,
+    };
+  }
   await store.saveLead(siteKey, lead);
   if (warehouse) await warehouse.writeLead(siteKey, lead);
 

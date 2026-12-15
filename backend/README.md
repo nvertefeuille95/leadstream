@@ -64,7 +64,26 @@ Touches are stored in `sites/{site_key}/touches`, identified form fills in `site
 
 ### One person, several devices
 
-When `/v1/identify` is given an email, it looks up every visitor ID that the same email has filled a form from on this site (matched on the hash) and returns their touches as one journey. A Direct visit on one device can then be recovered as a return visit from a source seen on another. The response and the lead carry `visitor_ids`: every visitor ID in the journey, the current one first. Up to 10 visitor IDs are joined per email. A device that has never submitted a form with that email is not linked.
+When `/v1/identify` is given an email, it looks up every visitor ID that the same email has filled a form from on this site (matched on the hash) and returns their touches as one journey. A Direct visit on one device can then be recovered as a return visit from a source seen on another. The response and the lead carry `visitor_ids`: every visitor ID in the journey, the current one first. Up to 10 visitor IDs are joined per email. A device that has never submitted a form with that email is not linked, unless the Mailchimp link below ties it in.
+
+### Mailchimp link
+
+Mailchimp knows two things about a form fill's email that the visitor cookie may not. With the link on, `/v1/identify` asks for both and builds them into the journey:
+
+1. **The device that clicked the email.** Mailchimp adds `mc_eid` to campaign links (with e-commerce link tracking on). That value is the address's `unique_email_id`, so a visitor whose touch carries it is the same person and joins the journey, even from a device that never filled a form.
+2. **Clicks the cookie never saw.** Each campaign click to one of the site's `domains`, inside `lookback_days`, is checked against the touches:
+   - a touch within five minutes after it that already has a source: nothing is added
+   - a touch within five minutes after it that is unexplained Direct: that touch is recovered as `mailchimp` / `email`, reason `email_click`, with the campaign title
+   - no touch near it: the click joins the journey as a `mailchimp` / `email` touch with the campaign title and the clicked link as its page
+
+It is on for a site when both are set:
+
+- `"mailchimp": { "audience_id": "abc123def4" }` in the site config
+- the site's Mailchimp API key in the `LEADSTREAM_MAILCHIMP_KEYS` env var, a JSON object keyed by site key: `{"<site_key>": "<api key>"}`. Keep it in a secret, not a plain env var.
+
+The lead doc records what the link changed in `mailchimp`: `member` (the address is in the audience), `visitors_linked`, `clicks_added` and `directs_recovered`.
+
+The form handler is waiting on the journey, so both Mailchimp requests share a 1.2 second limit. A timeout, a refusal or an address that is not in the audience leaves the journey as it would be without the link. The address goes to Mailchimp only as the MD5 hash the Mailchimp API uses to name a member, and only to the account that already holds it.
 
 ### Google Ads offline conversions
 

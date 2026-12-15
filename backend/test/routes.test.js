@@ -9,6 +9,7 @@ const SECRET = 'test-secret-not-real';
 const ORIGIN = 'https://www.mysite.com';
 const ADS_SITE = 'site_test_ads1';
 const TASKS_SECRET = 'tasks-secret-not-real';
+const MC_SITE = 'site_test_mc01';
 
 // No GOOGLE_CLOUD_PROJECT, so the service uses the in-memory store.
 delete process.env.GOOGLE_CLOUD_PROJECT;
@@ -22,7 +23,13 @@ process.env.LEADSTREAM_SITES = JSON.stringify({
     secret_sha256: crypto.createHash('sha256').update(SECRET).digest('hex'),
     google_ads: { customer_id: '123-456-7890', conversion_actions: { 'Quote request': '111' } },
   },
+  [MC_SITE]: {
+    domains: ['mcsite.com'],
+    secret_sha256: crypto.createHash('sha256').update(SECRET).digest('hex'),
+    mailchimp: { audience_id: 'abc123def4' },
+  },
 });
+process.env.LEADSTREAM_MAILCHIMP_KEYS = JSON.stringify({ [MC_SITE]: 'not-a-real-key-us21' });
 process.env.LEADSTREAM_TASKS_SECRET_SHA256 = crypto.createHash('sha256').update(TASKS_SECRET).digest('hex');
 
 const { app } = require('../src/index');
@@ -209,6 +216,45 @@ test('a form fill after a Google ad click is uploaded once', async () => {
   assert.deepEqual(await (await tasks(TASKS_SECRET)).json(), { sent: 0, retrying: 0, failed: 0 }, 'a second run sends nothing again');
   assert.equal(sent.length, 1);
   delete app.locals.sendConversion;
+});
+
+test('the Mailchimp link joins the device that clicked the email and adds a click the cookie never saw', async () => {
+  const asked = [];
+  const clickedAt = new Date(Date.now() - 3 * 86400000).toISOString();
+  app.locals.mailchimpLookup = async (config, email) => {
+    asked.push([config.audienceId, email]);
+    return {
+      member: true,
+      unique_email_id: 'eid-77',
+      clicks: [{ created_at: clickedAt, campaign: 'December news', url: 'https://www.mcsite.com/pricing' }],
+    };
+  };
+  const origin = 'https://www.mcsite.com';
+
+  // Phone: opened from the email, never filled a form.
+  const phone = await (await collect({ site_key: MC_SITE, url: 'https://www.mcsite.com/?mc_cid=c1&mc_eid=eid-77', referrer: '' }, { origin })).json();
+  // Laptop: typed the address in and filled the form.
+  const laptop = await (await collect({ site_key: MC_SITE, url: 'https://www.mcsite.com/', referrer: '' }, { origin })).json();
+  const fill = await (await identify({ site_key: MC_SITE, visitor_id: laptop.visitor_id, email: ' Jane@Example.com ' })).json();
+
+  assert.deepEqual(asked, [['abc123def4', 'jane@example.com']]);
+  assert.deepEqual(fill.visitor_ids, [laptop.visitor_id, phone.visitor_id]);
+  assert.deepEqual(
+    fill.journey.map((t) => [t.utm_source, t.utm_campaign || null, t.recovered_source || null, t.recovery_reason || null]),
+    [
+      ['mailchimp', 'December news', null, null],
+      ['direct', null, 'mailchimp', 'tracking_param'],
+      ['direct', null, 'mailchimp', 'return_visit'],
+    ]
+  );
+  assert.equal(fill.journey[0].created_at, clickedAt);
+
+  // A fill with no email, and a site with no Mailchimp config, never ask Mailchimp.
+  await identify({ site_key: MC_SITE, visitor_id: laptop.visitor_id });
+  const other = await (await collect({ url: 'https://www.mysite.com/', referrer: '' })).json();
+  await identify({ visitor_id: other.visitor_id, email: 'jane@example.com' });
+  assert.equal(asked.length, 1);
+  delete app.locals.mailchimpLookup;
 });
 
 test('same visit twice in a minute is one touch; a differently explained Direct visit is its own', async () => {
