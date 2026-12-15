@@ -33,6 +33,7 @@ const { journeyCredits } = require('./lib/attribution');
 const { memoryStore, firestoreStore } = require('./lib/store');
 const { isBot } = require('./lib/bots');
 const { TABLE, bigqueryWarehouse } = require('./lib/warehouse');
+const { uploadFor, googleSender, drain } = require('./lib/conversions');
 
 const app = express();
 
@@ -495,7 +496,28 @@ app.post('/v1/identify', route(async (req, res) => {
   await store.saveLead(siteKey, lead);
   if (warehouse) await warehouse.writeLead(siteKey, lead);
 
+  // Queued here, sent by POST /v1/tasks/uploads, so the form never waits on Google.
+  const upload = uploadFor(siteKey, site, lead);
+  if (upload) await store.saveUpload(upload);
+
   res.json({ lead_id: lead.lead_id, visitor_id: visitorId, visitor_ids: visitorIds, journey });
+}));
+
+/**
+ * Send the queued ad-platform conversion uploads. Meant for a scheduler job
+ * every few minutes, with the tasks secret as the bearer token. The route
+ * answers 401 to everyone until LEADSTREAM_TASKS_SECRET_SHA256 is set.
+ */
+let conversionSender;
+
+app.post('/v1/tasks/uploads', route(async (req, res) => {
+  const tasks = { secret_sha256: process.env.LEADSTREAM_TASKS_SECRET_SHA256 };
+  if (!secretMatches(tasks, bearer(req))) {
+    return res.status(401).json({ error: 'unauthorized' });
+  }
+  // app.locals.sendConversion lets tests stand in for Google.
+  const send = app.locals.sendConversion || (conversionSender = conversionSender || googleSender());
+  res.json(await drain(store, send));
 }));
 
 // CORS preflight for the POST routes the browser hits cross-origin.

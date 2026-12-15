@@ -7,6 +7,8 @@ const crypto = require('node:crypto');
 const SITE = 'site_test_0001';
 const SECRET = 'test-secret-not-real';
 const ORIGIN = 'https://www.mysite.com';
+const ADS_SITE = 'site_test_ads1';
+const TASKS_SECRET = 'tasks-secret-not-real';
 
 // No GOOGLE_CLOUD_PROJECT, so the service uses the in-memory store.
 delete process.env.GOOGLE_CLOUD_PROJECT;
@@ -15,7 +17,13 @@ process.env.LEADSTREAM_SITES = JSON.stringify({
     domains: ['mysite.com'],
     secret_sha256: crypto.createHash('sha256').update(SECRET).digest('hex'),
   },
+  [ADS_SITE]: {
+    domains: ['adsite.com'],
+    secret_sha256: crypto.createHash('sha256').update(SECRET).digest('hex'),
+    google_ads: { customer_id: '123-456-7890', conversion_actions: { 'Quote request': '111' } },
+  },
 });
+process.env.LEADSTREAM_TASKS_SECRET_SHA256 = crypto.createHash('sha256').update(TASKS_SECRET).digest('hex');
 
 const { app } = require('../src/index');
 
@@ -173,6 +181,34 @@ test('another email, or none, never pulls in someone else\'s journey', async () 
 
   const bad = await (await identify({ visitor_id: b.visitor_id, email: 'not-an-email' })).json();
   assert.deepEqual(bad.visitor_ids, [b.visitor_id]);
+});
+
+test('a form fill after a Google ad click is uploaded once', async () => {
+  const sent = [];
+  app.locals.sendConversion = async (upload) => { sent.push(upload); return { ok: true, request_id: 'req-1' }; };
+  const tasks = (secret) => fetch(base + '/v1/tasks/uploads', { method: 'POST', headers: { Authorization: 'Bearer ' + secret } });
+
+  const origin = 'https://www.adsite.com';
+  const visit = await (await collect({ site_key: ADS_SITE, url: 'https://www.adsite.com/?gclid=g-777', referrer: 'https://www.google.com/' }, { origin })).json();
+  const fill = await (await identify({ site_key: ADS_SITE, visitor_id: visit.visitor_id, form: 'Quote request' })).json();
+
+  // A form with no conversion action mapped, and a fill with no ad click, queue nothing.
+  await identify({ site_key: ADS_SITE, visitor_id: visit.visitor_id, form: 'Newsletter' });
+  const organic = await (await collect({ site_key: ADS_SITE, url: 'https://www.adsite.com/', referrer: 'https://www.bing.com/' }, { origin })).json();
+  await identify({ site_key: ADS_SITE, visitor_id: organic.visitor_id, form: 'Quote request' });
+
+  assert.equal((await tasks('wrong-secret')).status, 401);
+  assert.equal(sent.length, 0);
+
+  assert.deepEqual(await (await tasks(TASKS_SECRET)).json(), { sent: 1, retrying: 0, failed: 0 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].lead_id, fill.lead_id);
+  assert.equal(sent[0].click_id, 'g-777');
+  assert.equal(sent[0].conversion_action_id, '111');
+
+  assert.deepEqual(await (await tasks(TASKS_SECRET)).json(), { sent: 0, retrying: 0, failed: 0 }, 'a second run sends nothing again');
+  assert.equal(sent.length, 1);
+  delete app.locals.sendConversion;
 });
 
 test('same visit twice in a minute is one touch; a differently explained Direct visit is its own', async () => {

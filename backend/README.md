@@ -18,6 +18,7 @@ This service runs on a CNAMEd subdomain of each beta site (e.g. `relay.timberbro
 | POST | `/v1/events` | License key | Ingests attribution events into Firestore |
 | POST | `/v1/collect` | Site key + Origin check | Standalone install: records a page visit as a touch, recovers the source behind Direct, sets the visitor and attribution cookies |
 | POST | `/v1/identify` | Site key + site secret (bearer) | Standalone install: returns a visitor's full journey with each model's credit, for the site's form handler |
+| POST | `/v1/tasks/uploads` | Tasks secret (bearer) | Sends the queued Google Ads conversion uploads; for a scheduler job |
 
 Auth is currently a stub: any non-empty `Authorization: Bearer <key>` or `X-License-Key` header is accepted. Real Freemius integration lands in plugin v0.13.x.
 
@@ -64,6 +65,37 @@ Touches are stored in `sites/{site_key}/touches`, identified form fills in `site
 ### One person, several devices
 
 When `/v1/identify` is given an email, it looks up every visitor ID that the same email has filled a form from on this site (matched on the hash) and returns their touches as one journey. A Direct visit on one device can then be recovered as a return visit from a source seen on another. The response and the lead carry `visitor_ids`: every visitor ID in the journey, the current one first. Up to 10 visitor IDs are joined per email. A device that has never submitted a form with that email is not linked.
+
+### Google Ads offline conversions
+
+A form fill whose journey holds a Google ad click (`gclid`, `gbraid` or `wbraid`) can be sent to Google Ads as a conversion on that click. It is on for a site when its config has a `google_ads` block:
+
+```json
+"google_ads": {
+  "customer_id": "123-456-7890",
+  "conversion_actions": { "Quote request": "111111111", "default": "222222222" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `customer_id` | The Google Ads account that owns the conversion actions. |
+| `conversion_actions` | Form name (the `form` sent to `/v1/identify`) to conversion action ID. `default` covers every other form; without it, unmapped forms upload nothing. The actions must be of the "import from clicks" type. |
+| `login_customer_id` | Optional. The account the service's Google identity is a user of, when that is a manager account rather than `customer_id`. |
+| `value`, `currency` | Optional. Sent with every conversion when both are set. |
+| `validate_only` | Optional. `true` asks Google to check each request and record nothing. |
+
+How it works:
+
+1. `/v1/identify` queues one upload per lead in the top-level `uploads` collection (`{site_key}_{lead_id}`). That collection is also the log: each doc ends as `sent` (with Google's request ID), `validated` or `failed` (with Google's error).
+2. `POST /v1/tasks/uploads` sends what is pending. Run it from a scheduler job every few minutes with the tasks secret as the bearer token. The service only knows the secret's SHA-256 hex, in the `LEADSTREAM_TASKS_SECRET_SHA256` env var; the route answers 401 until that is set.
+3. A rate limit, a server error or a network failure is retried on the next runs, up to 5 attempts. Any other refusal fails at once.
+
+The lead ID is sent as the transaction ID, so a retry never counts a fill twice. Only the click ID is sent; no email leaves the service.
+
+Uploads use Google's Data Manager API (`events:ingest`), not the Google Ads API, which stopped accepting click conversion uploads from developer tokens without earlier use on 2026-06-15. Two things must be true before the first upload: the Data Manager API is enabled in the service's Google Cloud project, and the service account the service runs as is a user on the Google Ads account (or on a manager account named in `login_customer_id`). No developer token or OAuth refresh token is needed.
+
+The WordPress plugin has its own, older uploader that still calls the Google Ads API. It is not changed here.
 
 ### BigQuery
 
