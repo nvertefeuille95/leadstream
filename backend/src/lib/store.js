@@ -6,7 +6,9 @@
  *   sites/{site_key}/touches/{touch_id} one doc per touch; a duplicate
  *                                       touch_id is ignored, first write wins
  *                                       (the plugin's INSERT IGNORE)
- *   sites/{site_key}/leads/{lead_id}    one doc per identified form fill
+ *   sites/{site_key}/leads/{lead_id}    one doc per identified form fill;
+ *                                       email_sha256 links the visitor IDs
+ *                                       one person has filled a form from
  *
  * Without GOOGLE_CLOUD_PROJECT the service keeps everything in memory and
  * reads site config from the LEADSTREAM_SITES env var (JSON keyed by site
@@ -47,6 +49,11 @@ function memoryStore(sites = sitesFromEnv()) {
     async saveLead(siteKey, lead) {
       leads.set(siteKey + '/' + lead.lead_id, lead);
     },
+    async visitorsForEmail(siteKey, emailSha256) {
+      return [...leads.entries()]
+        .filter(([key, l]) => key.startsWith(siteKey + '/') && l.email_sha256 === emailSha256)
+        .map(([, l]) => l.visitor_id);
+    },
   };
 }
 
@@ -71,6 +78,11 @@ function firestoreStore(db) {
     },
     async saveLead(siteKey, lead) {
       await site(siteKey).collection('leads').doc(lead.lead_id).set(lead);
+    },
+    async visitorsForEmail(siteKey, emailSha256) {
+      const snap = await site(siteKey).collection('leads')
+        .where('email_sha256', '==', emailSha256).select('visitor_id').limit(50).get();
+      return snap.docs.map((d) => d.data().visitor_id);
     },
   };
 }

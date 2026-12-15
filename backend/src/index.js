@@ -209,6 +209,9 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const SITE_KEY = /^[A-Za-z0-9_-]{8,64}$/;
 const VISITOR_DAYS = 365;
 const DEDUP_BUCKET_SECONDS = 60;
+// One email can tie this many visitor IDs into a journey. A shared mailbox
+// (info@) filling forms from many browsers must not grow without limit.
+const MAX_STITCHED_VISITORS = 10;
 
 // Attribution cookies a touch can write. first_page is set once, separately.
 const TOUCH_COOKIE_KEYS = [
@@ -438,6 +441,11 @@ const JOURNEY_FIELDS = [
  * Returns every touch, oldest first, each with its credit under every model.
  * A "how did you hear about us" answer is used as the last-resort recovery
  * for Direct touches nothing else explained.
+ *
+ * Cross-device stitching: every visitor ID the same email has filled a form
+ * from is one person, so their touches join this journey. A Direct visit on
+ * one device can then be recovered as a return visit from a source seen on
+ * another.
  */
 app.post('/v1/identify', route(async (req, res) => {
   const { site_key: siteKey, visitor_id: visitorId, email, self_reported: selfReported, form } = req.body || {};
@@ -453,8 +461,20 @@ app.post('/v1/identify', route(async (req, res) => {
   const said = typeof selfReported === 'string' ? selfReported.slice(0, 500) : '';
   const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
 
-  const touches = (await store.touchesFor(siteKey, visitorId)).map((t) =>
-    isDirect(t) && !t.recovered_source ? { ...t, ...recover(t, { selfReported: said }) } : t
+  const emailSha256 = /^[^@\s]+@[^@\s]+$/.test(cleanEmail) ? sha256(cleanEmail) : null;
+
+  const linked = emailSha256 ? await store.visitorsForEmail(siteKey, emailSha256) : [];
+  const visitorIds = [...new Set([visitorId, ...linked])].slice(0, MAX_STITCHED_VISITORS);
+  const stored = (await Promise.all(visitorIds.map((id) => store.touchesFor(siteKey, id))))
+    .flat()
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+
+  // Earlier touches are passed as stored, not as recovered here, so a
+  // self-reported answer never turns into a "return visit" for later touches.
+  const touches = stored.map((t, i) =>
+    isDirect(t) && !t.recovered_source
+      ? { ...t, ...recover(t, { priorTouches: stored.slice(0, i), lookbackDays: site.lookback_days, selfReported: said }) }
+      : t
   );
   const journey = journeyCredits(touches).map((t) =>
     Object.fromEntries(JOURNEY_FIELDS.filter((k) => t[k] != null && t[k] !== '').map((k) => [k, t[k]]))
@@ -463,8 +483,10 @@ app.post('/v1/identify', route(async (req, res) => {
   const lead = {
     lead_id: crypto.randomUUID(),
     visitor_id: visitorId,
-    // Hashed: week 2 stitches visitors by email and never needs the address.
-    email_sha256: /^[^@\s]+@[^@\s]+$/.test(cleanEmail) ? sha256(cleanEmail) : null,
+    // Every visitor ID whose touches are in the journey, this fill's first.
+    visitor_ids: visitorIds,
+    // Hashed: stitching matches on the hash and never needs the address.
+    email_sha256: emailSha256,
     form: typeof form === 'string' ? form.slice(0, 120) : null,
     self_reported: said || null,
     journey,
@@ -473,7 +495,7 @@ app.post('/v1/identify', route(async (req, res) => {
   await store.saveLead(siteKey, lead);
   if (warehouse) await warehouse.writeLead(siteKey, lead);
 
-  res.json({ lead_id: lead.lead_id, visitor_id: visitorId, journey });
+  res.json({ lead_id: lead.lead_id, visitor_id: visitorId, visitor_ids: visitorIds, journey });
 }));
 
 // CORS preflight for the POST routes the browser hits cross-origin.

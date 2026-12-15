@@ -132,6 +132,49 @@ test('direct-only visitor: unknown until the form says how they heard', async ()
   assert.equal(told.journey[0].recovery_confidence, 'low');
 });
 
+test('two devices, one email: the second form fill carries both journeys', async () => {
+  // Phone: clicks an ad and fills a form.
+  const phone = await (await collect({ url: 'https://www.mysite.com/lp/?gclid=g-phone&utm_campaign=spring', referrer: 'https://www.google.com/' })).json();
+  const first = await (await identify({ visitor_id: phone.visitor_id, email: 'two.devices@example.com' })).json();
+  assert.deepEqual(first.visitor_ids, [phone.visitor_id]);
+  assert.equal(first.journey.length, 1);
+
+  // Laptop: a new browser, so a new visitor ID, typing the address.
+  const laptop = await (await collect({ url: 'https://www.mysite.com/apply/', referrer: '' })).json();
+  assert.notEqual(laptop.visitor_id, phone.visitor_id);
+  assert.equal(laptop.source, 'direct', 'at visit time nothing ties the laptop to the phone');
+
+  // Same person, same email, different capitalisation.
+  const second = await (await identify({ visitor_id: laptop.visitor_id, email: ' Two.Devices@Example.com ' })).json();
+  assert.deepEqual(second.visitor_ids, [laptop.visitor_id, phone.visitor_id]);
+  assert.equal(second.visitor_id, laptop.visitor_id);
+  assert.equal(second.journey.length, 2);
+  assert.equal(second.journey[0].click_id, 'g-phone');
+  assert.equal(second.journey[1].utm_source, 'direct', 'the raw source is kept');
+  assert.equal(second.journey[1].recovered_source, 'google');
+  assert.equal(second.journey[1].recovered_campaign, 'spring');
+  assert.equal(second.journey[1].recovery_reason, 'return_visit');
+  assert.deepEqual(second.journey[1].credit, { last: 1, first: 0, linear: 0.5, position: 0.5, time: 0.5 }, 'credited as its recovered source, like a same-device return visit');
+  assert.equal(second.journey[0].credit.first, 1);
+});
+
+test('another email, or none, never pulls in someone else\'s journey', async () => {
+  const a = await (await collect({ url: 'https://www.mysite.com/?gclid=g-a', referrer: 'https://www.google.com/' })).json();
+  await identify({ visitor_id: a.visitor_id, email: 'person.a@example.com' });
+
+  const b = await (await collect({ url: 'https://www.mysite.com/', referrer: '' })).json();
+  const other = await (await identify({ visitor_id: b.visitor_id, email: 'person.b@example.com' })).json();
+  assert.deepEqual(other.visitor_ids, [b.visitor_id]);
+  assert.equal(other.journey.length, 1);
+  assert.equal(other.journey[0].recovery_reason, 'unknown');
+
+  const none = await (await identify({ visitor_id: b.visitor_id })).json();
+  assert.deepEqual(none.visitor_ids, [b.visitor_id]);
+
+  const bad = await (await identify({ visitor_id: b.visitor_id, email: 'not-an-email' })).json();
+  assert.deepEqual(bad.visitor_ids, [b.visitor_id]);
+});
+
 test('same visit twice in a minute is one touch; a differently explained Direct visit is its own', async () => {
   const first = await collect({ url: 'https://www.mysite.com/', referrer: '' });
   const { visitor_id: visitorId } = await first.json();
