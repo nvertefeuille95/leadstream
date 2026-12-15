@@ -8,7 +8,9 @@
  *                                       (the plugin's INSERT IGNORE)
  *   sites/{site_key}/leads/{lead_id}    one doc per identified form fill;
  *                                       email_sha256 links the visitor IDs
- *                                       one person has filled a form from
+ *                                       one person has filled a form from.
+ *                                       params.mc_eid on a touch links a
+ *                                       visitor to a Mailchimp address
  *   uploads/{site_key}_{lead_id}        one doc per ad-platform conversion
  *                                       upload: the queue and the log. Top
  *                                       level so pending ones can be read
@@ -59,6 +61,11 @@ function memoryStore(sites = sitesFromEnv()) {
         .filter(([key, l]) => key.startsWith(siteKey + '/') && l.email_sha256 === emailSha256)
         .map(([, l]) => l.visitor_id);
     },
+    async visitorsForMcEid(siteKey, mcEid) {
+      return [...touches.entries()]
+        .filter(([key, t]) => key.startsWith(siteKey + '/') && t.params && t.params.mc_eid === mcEid)
+        .map(([, t]) => t.visitor_id);
+    },
     async saveUpload(upload) {
       if (!uploads.has(upload.upload_id)) uploads.set(upload.upload_id, upload);
     },
@@ -96,6 +103,11 @@ function firestoreStore(db) {
     async visitorsForEmail(siteKey, emailSha256) {
       const snap = await site(siteKey).collection('leads')
         .where('email_sha256', '==', emailSha256).select('visitor_id').limit(50).get();
+      return snap.docs.map((d) => d.data().visitor_id);
+    },
+    async visitorsForMcEid(siteKey, mcEid) {
+      const snap = await site(siteKey).collection('touches')
+        .where('params.mc_eid', '==', mcEid).select('visitor_id').limit(50).get();
       return snap.docs.map((d) => d.data().visitor_id);
     },
     async saveUpload(upload) {
