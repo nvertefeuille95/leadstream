@@ -83,7 +83,7 @@ It is on for a site when both are set:
 
 The lead doc records what the link changed in `mailchimp`: `member` (the address is in the audience), `visitors_linked`, `clicks_added` and `directs_recovered`.
 
-The form handler is waiting on the journey, so both Mailchimp requests share a 1.2 second limit. A timeout, a refusal or an address that is not in the audience leaves the journey as it would be without the link. The address goes to Mailchimp only as the MD5 hash the Mailchimp API uses to name a member, and only to the account that already holds it.
+The form handler is waiting on the journey, so both Mailchimp requests (the member, and its last 50 click events) share a 1.2 second limit. A failed or timed-out request is logged as `mailchimp_lookup_failed`. A timeout, a refusal or an address that is not in the audience leaves the journey as it would be without the link. The address goes to Mailchimp only as the MD5 hash the Mailchimp API uses to name a member, and only to the account that already holds it.
 
 ### Google Ads offline conversions
 

@@ -37,12 +37,12 @@ test('configFor needs both an audience on the site and a key for that site', () 
 test('lookup asks for the member and its clicks, with the key as the bearer token', async () => {
   const { fetchImpl, calls } = fakeFetch({
     'fields=unique_email_id': { body: { unique_email_id: 'eid-9' } },
-    'activity-feed': {
+    '/activity': {
       body: {
         activity: [
-          { activity_type: 'click', created_at_timestamp: '2026-12-10T14:00:00+00:00', campaign_title: 'December news', link_clicked: 'https://www.mysite.com/pricing' },
-          { activity_type: 'open', created_at_timestamp: '2026-12-10T13:59:00+00:00', campaign_title: 'December news' },
-          { activity_type: 'click', created_at_timestamp: 'not a date', link_clicked: 'https://www.mysite.com/' },
+          { action: 'click', timestamp: '2026-12-10T14:00:00+00:00', title: 'December news', url: 'https://www.mysite.com/pricing', type: 'regular', campaign_id: 'c1' },
+          { action: 'open', timestamp: '2026-12-10T13:59:00+00:00', title: 'December news' },
+          { action: 'click', timestamp: 'not a date', url: 'https://www.mysite.com/' },
         ],
       },
     },
@@ -56,7 +56,7 @@ test('lookup asks for the member and its clicks, with the key as the bearer toke
     clicks: [{ created_at: '2026-12-10T14:00:00.000Z', campaign: 'December news', url: 'https://www.mysite.com/pricing' }],
   });
   assert.deepEqual(calls.map((c) => c.url).sort(), [
-    MEMBER + '/activity-feed?activity_filters=click&count=50',
+    MEMBER + '/activity?action=click',
     MEMBER + '?fields=unique_email_id',
   ]);
   assert.ok(calls.every((c) => c.options.headers.Authorization === 'Bearer ' + CONFIG.apiKey));
@@ -79,9 +79,17 @@ test('lookup comes back empty, and never throws, when Mailchimp does not know th
 test('lookup keeps the member ID when only the click feed fails', async () => {
   const { fetchImpl } = fakeFetch({
     'fields=unique_email_id': { body: { unique_email_id: 'eid-9' } },
-    'activity-feed': { status: 500 },
+    '/activity': { status: 500 },
   });
-  assert.deepEqual(await lookup(CONFIG, EMAIL, { fetchImpl }), { member: true, unique_email_id: 'eid-9', clicks: [] });
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args);
+  try {
+    assert.deepEqual(await lookup(CONFIG, EMAIL, { fetchImpl }), { member: true, unique_email_id: 'eid-9', clicks: [] });
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(warned, [['mailchimp_lookup_failed', { call: 'activity', error: 'mailchimp returned 500' }]], 'the failure is logged, without the address');
 });
 
 const NOW = Date.parse('2026-12-15T15:00:00.000Z');
