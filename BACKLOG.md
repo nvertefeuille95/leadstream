@@ -2,13 +2,25 @@
 
 ## Per-site setup notes
 
-When installing LeadStream on a new WordPress site (TBM, Ascend, future beta or Pro tenants), add this to the site's `wp-config.php` so the plugin can self-update from GitHub releases:
+No per-site setup is needed for updates. From 0.12.1 the plugin checks for a new version every 12 hours by reading `update.json` from the `update-channel` release; admins see "Update available" in the WP plugins screen and click to update like any other plugin. `LEADSTREAM_GH_TOKEN` is no longer read. Sites on 0.12.0 or older use the GitHub API, which rate-limits shared hosting, so they may need one hand upload to reach 0.12.1.
 
-```php
-define( 'LEADSTREAM_GH_TOKEN', 'ghp_yourPersonalAccessTokenWithRepoScope' );
+## Cutting a release
+
+1. Publish the version release (tag `vX.Y.Z`) with exactly one asset, `leadstream-X.Y.Z.zip`. Older plugin versions download the first asset of the latest release, so never attach anything else to it.
+2. Replace `update.json` on the `update-channel` release (a prerelease that holds only this file). Sites are offered the update once this file names the new version:
+
+```json
+{
+  "name": "LeadStream",
+  "version": "X.Y.Z",
+  "download_url": "https://github.com/nvertefeuille95/leadstream/releases/download/vX.Y.Z/leadstream-X.Y.Z.zip",
+  "homepage": "https://github.com/nvertefeuille95/leadstream",
+  "requires": "6.0",
+  "requires_php": "7.4",
+  "last_updated": "YYYY-MM-DD",
+  "sections": { "changelog": "<p>What changed.</p>" }
+}
 ```
-
-The PAT needs `repo` scope (read access to the private leadstream repo). PUC checks for new releases every 12 hours; admins see "Update available" in the WP plugins screen and click to update like any other plugin.
 
 
 
