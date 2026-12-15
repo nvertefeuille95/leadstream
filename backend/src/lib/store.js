@@ -9,6 +9,10 @@
  *   sites/{site_key}/leads/{lead_id}    one doc per identified form fill;
  *                                       email_sha256 links the visitor IDs
  *                                       one person has filled a form from
+ *   uploads/{site_key}_{lead_id}        one doc per ad-platform conversion
+ *                                       upload: the queue and the log. Top
+ *                                       level so pending ones can be read
+ *                                       across sites without an extra index.
  *
  * Without GOOGLE_CLOUD_PROJECT the service keeps everything in memory and
  * reads site config from the LEADSTREAM_SITES env var (JSON keyed by site
@@ -32,6 +36,7 @@ function sitesFromEnv() {
 function memoryStore(sites = sitesFromEnv()) {
   const touches = new Map();
   const leads = new Map();
+  const uploads = new Map();
   return {
     async getSite(siteKey) {
       return sites[siteKey] || null;
@@ -53,6 +58,15 @@ function memoryStore(sites = sitesFromEnv()) {
       return [...leads.entries()]
         .filter(([key, l]) => key.startsWith(siteKey + '/') && l.email_sha256 === emailSha256)
         .map(([, l]) => l.visitor_id);
+    },
+    async saveUpload(upload) {
+      if (!uploads.has(upload.upload_id)) uploads.set(upload.upload_id, upload);
+    },
+    async pendingUploads(limit) {
+      return [...uploads.values()].filter((u) => u.status === 'pending').slice(0, limit);
+    },
+    async updateUpload(uploadId, patch) {
+      uploads.set(uploadId, { ...uploads.get(uploadId), ...patch });
     },
   };
 }
@@ -83,6 +97,20 @@ function firestoreStore(db) {
       const snap = await site(siteKey).collection('leads')
         .where('email_sha256', '==', emailSha256).select('visitor_id').limit(50).get();
       return snap.docs.map((d) => d.data().visitor_id);
+    },
+    async saveUpload(upload) {
+      try {
+        await db.collection('uploads').doc(upload.upload_id).create(upload);
+      } catch (err) {
+        if (err.code !== 6) throw err; // already queued; first write wins
+      }
+    },
+    async pendingUploads(limit) {
+      const snap = await db.collection('uploads').where('status', '==', 'pending').limit(limit).get();
+      return snap.docs.map((d) => d.data());
+    },
+    async updateUpload(uploadId, patch) {
+      await db.collection('uploads').doc(uploadId).update(patch);
     },
   };
 }
