@@ -20,6 +20,36 @@ final class Rest {
 
 	public static function register(): void {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
+		// Priority 99 runs just before WordPress core's own token check (100).
+		add_filter( 'rest_authentication_errors', array( __CLASS__, 'ignore_stale_token' ), 99 );
+	}
+
+	/**
+	 * A page cache can keep a page longer than the REST token printed in it
+	 * lives (12 to 24 hours). WordPress core answers a request that carries an
+	 * expired token with 403 before the route runs, which silently stops
+	 * capture on every cached page. For the capture route only, treat an
+	 * expired token as no token: the request goes on as a logged-out visitor,
+	 * exactly as if the header had not been sent.
+	 *
+	 * @param mixed $result Answer from earlier filters; null when undecided.
+	 * @return mixed
+	 */
+	public static function ignore_stale_token( $result ) {
+		if ( ! empty( $result ) || ! self::is_capture_request() ) {
+			return $result;
+		}
+		$nonce = isset( $_SERVER['HTTP_X_WP_NONCE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_WP_NONCE'] ) ) : '';
+		if ( '' === $nonce || false !== wp_verify_nonce( $nonce, 'wp_rest' ) ) {
+			return $result;
+		}
+		wp_set_current_user( 0 );
+		return true;
+	}
+
+	private static function is_capture_request(): bool {
+		$route = isset( $GLOBALS['wp']->query_vars['rest_route'] ) ? (string) $GLOBALS['wp']->query_vars['rest_route'] : '';
+		return '/' . self::NAMESPACE . self::ROUTE === rtrim( $route, '/' );
 	}
 
 	public static function register_routes(): void {
@@ -48,23 +78,44 @@ final class Rest {
 	}
 
 	/**
-	 * Nonce-based permission. Visitors are anonymous, so we authenticate via
-	 * the WP REST nonce that Assets::js_config localizes. This is not a
-	 * privileged endpoint; the nonce just confirms the request originated
-	 * from our own page rather than being scripted by a third party.
+	 * Visitors are anonymous and this is not a privileged endpoint; the check
+	 * only confirms the request came from one of our own pages rather than
+	 * from another site. A valid WP REST token (the one Assets::js_config
+	 * localizes) passes as before. A cached page can carry an expired token,
+	 * so the call also passes when the browser's Origin header, or the Referer
+	 * when there is no Origin, names this site.
 	 */
 	public static function check_capture_permission( $request ): bool {
-		$nonce = '';
-		if ( is_object( $request ) && method_exists( $request, 'get_header' ) ) {
-			$nonce = (string) $request->get_header( 'x_wp_nonce' );
-			if ( '' === $nonce ) {
-				$nonce = (string) $request->get_header( 'X-WP-Nonce' );
-			}
-		}
-		if ( '' === $nonce ) {
+		if ( ! is_object( $request ) || ! method_exists( $request, 'get_header' ) ) {
 			return false;
 		}
-		return false !== wp_verify_nonce( $nonce, 'wp_rest' );
+		$nonce = (string) $request->get_header( 'x_wp_nonce' );
+		if ( '' === $nonce ) {
+			$nonce = (string) $request->get_header( 'X-WP-Nonce' );
+		}
+		if ( '' !== $nonce && false !== wp_verify_nonce( $nonce, 'wp_rest' ) ) {
+			return true;
+		}
+
+		$from = (string) $request->get_header( 'origin' );
+		if ( '' === $from ) {
+			$from = (string) $request->get_header( 'referer' );
+		}
+		$host = self::host_from_url( $from );
+		return '' !== $host && in_array( $host, self::site_hosts(), true );
+	}
+
+	/**
+	 * Hosts a page of this site can be served from: the configured home URL
+	 * and the host this request was sent to (they differ behind some proxies).
+	 */
+	private static function site_hosts(): array {
+		$hosts = array( self::host_from_url( (string) home_url() ) );
+		if ( isset( $_SERVER['HTTP_HOST'] ) ) {
+			$host    = sanitize_text_field( wp_unslash( $_SERVER['HTTP_HOST'] ) );
+			$hosts[] = strtolower( (string) preg_replace( '/:\d+$/', '', $host ) );
+		}
+		return array_filter( $hosts );
 	}
 
 	public static function handle_capture( $request ) {
