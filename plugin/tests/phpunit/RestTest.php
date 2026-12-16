@@ -19,7 +19,7 @@ final class RestTest extends TestCase {
 	protected function tearDown(): void {
 		WP_Mock::tearDown();
 		$_COOKIE = array();
-		unset( $_SERVER['HTTP_USER_AGENT'], $GLOBALS['wpdb'] );
+		unset( $_SERVER['HTTP_USER_AGENT'], $_SERVER['HTTP_HOST'], $_SERVER['HTTP_X_WP_NONCE'], $GLOBALS['wpdb'], $GLOBALS['wp'] );
 		parent::tearDown();
 	}
 
@@ -104,6 +104,98 @@ final class RestTest extends TestCase {
 
 		$request = new RestTestRequest( array( 'X-WP-Nonce' => 'good-nonce' ) );
 		$this->assertTrue( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_check_capture_permission_accepts_an_expired_token_from_a_page_on_this_site(): void {
+		WP_Mock::userFunction( 'wp_verify_nonce' )->with( 'expired', 'wp_rest' )->andReturn( false );
+		WP_Mock::userFunction( 'home_url' )->andReturn( 'https://example.com' );
+
+		$request = new RestTestRequest(
+			array(
+				'X-WP-Nonce' => 'expired',
+				'Origin'     => 'https://example.com',
+			)
+		);
+		$this->assertTrue( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_check_capture_permission_accepts_no_token_from_a_page_on_this_site(): void {
+		WP_Mock::userFunction( 'home_url' )->andReturn( 'https://example.com' );
+
+		$request = new RestTestRequest( array( 'Origin' => 'https://Example.com' ) );
+		$this->assertTrue( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_check_capture_permission_falls_back_to_the_referer(): void {
+		WP_Mock::userFunction( 'home_url' )->andReturn( 'https://example.com' );
+
+		$request = new RestTestRequest( array( 'Referer' => 'https://example.com/pricing/?utm_source=x' ) );
+		$this->assertTrue( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_check_capture_permission_accepts_the_host_the_request_was_sent_to(): void {
+		// Behind a proxy the configured home URL can differ from the public host.
+		$_SERVER['HTTP_HOST'] = 'www.example.com:8443';
+		WP_Mock::userFunction( 'home_url' )->andReturn( 'https://internal.example.net' );
+
+		$request = new RestTestRequest( array( 'Origin' => 'https://www.example.com:8443' ) );
+		$this->assertTrue( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_check_capture_permission_rejects_an_expired_token_from_another_site(): void {
+		WP_Mock::userFunction( 'wp_verify_nonce' )->with( 'expired', 'wp_rest' )->andReturn( false );
+		WP_Mock::userFunction( 'home_url' )->andReturn( 'https://example.com' );
+
+		$request = new RestTestRequest(
+			array(
+				'X-WP-Nonce' => 'expired',
+				'Origin'     => 'https://evil.example.org',
+			)
+		);
+		$this->assertFalse( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_check_capture_permission_rejects_an_opaque_origin(): void {
+		WP_Mock::userFunction( 'home_url' )->andReturn( 'https://example.com' );
+
+		$request = new RestTestRequest( array( 'Origin' => 'null' ) );
+		$this->assertFalse( Rest::check_capture_permission( $request ) );
+	}
+
+	public function test_ignore_stale_token_treats_an_expired_token_on_the_capture_route_as_no_token(): void {
+		$GLOBALS['wp']               = (object) array( 'query_vars' => array( 'rest_route' => '/leadstream/v1/capture' ) );
+		$_SERVER['HTTP_X_WP_NONCE'] = 'expired';
+		WP_Mock::userFunction( 'wp_verify_nonce' )->with( 'expired', 'wp_rest' )->andReturn( false );
+		WP_Mock::userFunction( 'wp_set_current_user' )->once()->with( 0 );
+
+		$this->assertTrue( Rest::ignore_stale_token( null ) );
+	}
+
+	public function test_ignore_stale_token_leaves_a_valid_token_to_wordpress(): void {
+		$GLOBALS['wp']               = (object) array( 'query_vars' => array( 'rest_route' => '/leadstream/v1/capture/' ) );
+		$_SERVER['HTTP_X_WP_NONCE'] = 'good';
+		WP_Mock::userFunction( 'wp_verify_nonce' )->with( 'good', 'wp_rest' )->andReturn( 1 );
+		WP_Mock::userFunction( 'wp_set_current_user' )->never();
+
+		$this->assertNull( Rest::ignore_stale_token( null ) );
+	}
+
+	public function test_ignore_stale_token_leaves_other_routes_alone(): void {
+		$GLOBALS['wp']               = (object) array( 'query_vars' => array( 'rest_route' => '/wp/v2/posts' ) );
+		$_SERVER['HTTP_X_WP_NONCE'] = 'expired';
+		WP_Mock::userFunction( 'wp_verify_nonce' )->never();
+		WP_Mock::userFunction( 'wp_set_current_user' )->never();
+
+		$this->assertNull( Rest::ignore_stale_token( null ) );
+	}
+
+	public function test_ignore_stale_token_keeps_an_earlier_answer(): void {
+		$GLOBALS['wp']               = (object) array( 'query_vars' => array( 'rest_route' => '/leadstream/v1/capture' ) );
+		$_SERVER['HTTP_X_WP_NONCE'] = 'expired';
+		WP_Mock::userFunction( 'wp_verify_nonce' )->never();
+		$earlier = new \stdClass();
+
+		$this->assertSame( $earlier, Rest::ignore_stale_token( $earlier ) );
 	}
 }
 
